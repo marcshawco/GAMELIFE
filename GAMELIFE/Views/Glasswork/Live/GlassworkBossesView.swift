@@ -11,12 +11,14 @@ import SwiftUI
 
 struct GlassworkBossesView: View {
     @EnvironmentObject var gameEngine: GameEngine
+    @ObservedObject private var deepLinks = DeepLinkManager.shared
+    @State private var path: [UUID] = []
     @State private var showSummonSheet = false
     @State private var bossPendingDelete: BossFight?
     @State private var showDeleteConfirm = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ZStack {
                 GW.bg.ignoresSafeArea()
                 GWAurora().ignoresSafeArea()
@@ -32,12 +34,10 @@ struct GlassworkBossesView: View {
                                     bossPendingDelete = boss
                                     showDeleteConfirm = true
                                 }) {
-                                    NavigationLink {
-                                        GlassworkBossFightView(bossID: boss.id, hue: hue(for: idx, total: gameEngine.activeBossFights.count))
-                                    } label: {
+                                    NavigationLink(value: boss.id) {
                                         bossCard(boss, index: idx, total: gameEngine.activeBossFights.count)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(GWPressStyle(scale: 0.98))
                                 }
                                 .contextMenu {
                                     Button(role: .destructive) {
@@ -60,7 +60,16 @@ struct GlassworkBossesView: View {
             .foregroundStyle(GW.ink)
             
             .toolbar(.hidden)
+            .navigationDestination(for: UUID.self) { bossID in
+                let index = gameEngine.activeBossFights.firstIndex { $0.id == bossID } ?? 0
+                GlassworkBossFightView(
+                    bossID: bossID,
+                    hue: hue(for: index, total: gameEngine.activeBossFights.count)
+                )
+            }
         }
+        .onAppear(perform: followDeepLink)
+        .onChange(of: deepLinks.pendingLink) { _, _ in followDeepLink() }
         .sheet(isPresented: $showSummonSheet) {
             BossFormSheet()
         }
@@ -72,6 +81,15 @@ struct GlassworkBossesView: View {
             }
         } message: { boss in
             Text("\"\(boss.title)\" and its progress will be removed. This action cannot be undone.")
+        }
+    }
+
+    private func followDeepLink() {
+        guard let link = deepLinks.pendingLink,
+              case .bosses(let bossID?) = link.route else { return }
+        deepLinks.consume(link)
+        if gameEngine.activeBossFights.contains(where: { $0.id == bossID }) {
+            path = [bossID]
         }
     }
 

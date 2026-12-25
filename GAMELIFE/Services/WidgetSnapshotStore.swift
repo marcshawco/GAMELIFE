@@ -147,7 +147,7 @@ final class WidgetSnapshotStore {
         }
     }
 
-    private func questPriorityScore(_ quest: DailyQuest, bossFights: [BossFight], playerLevel: Int) -> Double {
+    func questPriorityScore(_ quest: DailyQuest, bossFights: [BossFight], playerLevel: Int) -> Double {
         guard quest.status != .completed else { return -10_000 }
 
         let now = Date()

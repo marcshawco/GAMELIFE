@@ -113,6 +113,8 @@ class QuestDataManager {
     private let bossFightsKey = "gamelife_boss_fights"
     private let completedQuestsKey = "gamelife_completed_quests"
     private let questHistoryKey = "gamelife_quest_history"
+    private let lootBoxesKey = "gamelife_pending_loot_boxes"
+    private let activeDungeonKey = "gamelife_active_dungeon"
     private let validatedLocationCacheKey = "gamelife_validated_location_cache"
 
     private let encoder = JSONEncoder()
@@ -121,6 +123,7 @@ class QuestDataManager {
     private var cachedDailyQuestsData: Data?
     private var cachedBossFights: [BossFight]?
     private var cachedBossFightsData: Data?
+    private var cachedLootBoxesData: Data?
     private var cachedQuestHistory: [QuestHistoryRecord]?
     private var cachedQuestHistoryData: Data?
     private var cachedValidatedLocationCache: ValidatedLocationCache?
@@ -343,6 +346,41 @@ class QuestDataManager {
             print("[SYSTEM] Failed to load boss fights: \(error)")
             return nil
         }
+    }
+
+    // MARK: - Loot Boxes
+
+    func saveLootBoxes(_ boxes: [LootBox]) {
+        do {
+            let data = try encoder.encode(boxes)
+            guard data != cachedLootBoxesData else { return }
+            UserDefaults.standard.set(data, forKey: lootBoxesKey)
+            cachedLootBoxesData = data
+        } catch {
+            print("[SYSTEM] Failed to save loot boxes: \(error)")
+        }
+    }
+
+    func loadLootBoxes() -> [LootBox] {
+        guard let data = UserDefaults.standard.data(forKey: lootBoxesKey) else { return [] }
+        cachedLootBoxesData = data
+        return (try? decoder.decode([LootBox].self, from: data)) ?? []
+    }
+
+    // MARK: - Active Dungeon
+
+    /// Persist the running focus session, or pass `nil` to clear it.
+    func saveActiveDungeon(_ dungeon: Dungeon?) {
+        guard let dungeon, let data = try? encoder.encode(dungeon) else {
+            UserDefaults.standard.removeObject(forKey: activeDungeonKey)
+            return
+        }
+        UserDefaults.standard.set(data, forKey: activeDungeonKey)
+    }
+
+    func loadActiveDungeon() -> Dungeon? {
+        guard let data = UserDefaults.standard.data(forKey: activeDungeonKey) else { return nil }
+        return try? decoder.decode(Dungeon.self, from: data)
     }
 
     // MARK: - Quest History

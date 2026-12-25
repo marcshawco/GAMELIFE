@@ -606,7 +606,9 @@ struct FirstLaunchSetupView: View {
     private func initializeProfileAndAdvance() {
         guard !trimmedName.isEmpty else { return }
 
-        if didInitializeProfile {
+        // After a reinstall, iCloud may already have restored a profile. Starting
+        // fresh would wipe it here and then upload the empty one.
+        if didInitializeProfile || gameEngine.hasProgress {
             gameEngine.player.name = trimmedName
             gameEngine.save()
         } else {

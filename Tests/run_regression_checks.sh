@@ -77,8 +77,8 @@ fi
 grep -q 'FirstLaunchSetupView' "$ROOT/GAMELIFE/GAMELIFEApp.swift" || fail "First launch setup view missing"
 grep -Fq 'loadDailyQuests() ?? []' "$ROOT/GAMELIFE/Services/GameEngine.swift" || fail "GameEngine should not seed default quests"
 grep -q 'case \.location: return "Location"' "$ROOT/GAMELIFE/Views/Quests/QuestFormSheet.swift" || fail "Quest form missing Address tracking segment"
-grep -q 'Text(\"Schedule\")' "$ROOT/GAMELIFE/Views/Quests/QuestFormSheet.swift" || fail "Quest form missing unified schedule section"
-grep -q 'Toggle(\"Enable Reminder\"' "$ROOT/GAMELIFE/Views/Quests/QuestFormSheet.swift" || fail "Quest form missing reminder toggle"
+grep -q 'Text(\"SCHEDULE\")' "$ROOT/GAMELIFE/Views/Quests/QuestFormSheet.swift" || fail "Quest form missing unified schedule section"
+grep -q 'Toggle(isOn: $reminderEnabled)' "$ROOT/GAMELIFE/Views/Quests/QuestFormSheet.swift" || fail "Quest form missing reminder toggle"
 grep -q 'case workoutCount = \"workoutCount\"' "$ROOT/GAMELIFE/Views/Quests/QuestFormSheet.swift" || fail "Quest form missing workout-count HealthKit option"
 grep -q 'healthKitDataDidUpdate' "$ROOT/GAMELIFE/Services/HealthKitManager.swift" || fail "HealthKit update notification missing"
 grep -q 'healthKitDataDidUpdate' "$ROOT/GAMELIFE/Services/GameEngine.swift" || fail "GameEngine should react to HealthKit updates"
@@ -105,9 +105,11 @@ swiftc -o /tmp/gamelife_model_logic_tests \
   "$ROOT/Tests/test_theme_stub.swift" \
   "$ROOT/Tests/test_data_manager_stubs.swift" \
   "$ROOT/GAMELIFE/Models/PlayerModels.swift" \
+  "$ROOT/GAMELIFE/Models/PlayerTitleSystem.swift" \
   "$ROOT/GAMELIFE/Models/QuestModels.swift" \
   "$ROOT/GAMELIFE/Models/ActivityLogModels.swift" \
   "$ROOT/GAMELIFE/Services/DataManagers.swift" \
+  "$ROOT/GAMELIFE/Services/CloudSyncPolicy.swift" \
   "$ROOT/Tests/model_logic_tests.swift"
 /tmp/gamelife_model_logic_tests
 

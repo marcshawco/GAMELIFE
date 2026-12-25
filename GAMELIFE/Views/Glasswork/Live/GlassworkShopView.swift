@@ -4,8 +4,8 @@
 //
 //  Live Glasswork Shop tab — wired to MarketplaceManager. Featured hero
 //  card (priciest reward), category filter chips, 2-column grid of tappable
-//  reward cards. Tap calls MarketplaceManager.purchaseReward; insufficient
-//  gold dims the card and shows NEED.
+//  reward cards. Tap asks for confirmation, then buys through GameEngine;
+//  insufficient gold dims the card. Bought rewards wait in the inventory card.
 //
 
 import SwiftUI
@@ -15,7 +15,9 @@ struct GlassworkShopView: View {
     @StateObject private var market = MarketplaceManager.shared
 
     @State private var selectedCategory: RewardCategory? = nil
-    @State private var lastResultMessage: String?
+    @State private var rewardToBuy: MarketplaceReward?
+    @State private var showPurchaseConfirm = false
+    @State private var showCustomReward = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -26,14 +28,17 @@ struct GlassworkShopView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
                         header
+                        if !market.unredeemedRewards.isEmpty {
+                            inventoryCard
+                                .transition(.opacity)
+                        }
                         if let hero = featuredReward {
                             featuredCard(hero)
+                                .contextMenu { removeMenu(for: hero) }
                         }
                         categoryFilterStrip
                         rewardsGrid
-                        if let msg = lastResultMessage {
-                            statusToast(msg)
-                        }
+                        addRewardButton
                         Color.clear.frame(height: 8)
                     }
                     .padding(.horizontal, 16)
@@ -43,7 +48,70 @@ struct GlassworkShopView: View {
             }
         }
         .foregroundStyle(GW.ink)
-        
+        .animation(.spring(response: 0.4, dampingFraction: 0.85),
+                   value: market.unredeemedRewards.map(\.id))
+        .sheet(isPresented: $showCustomReward) {
+            CustomRewardSheet()
+        }
+        .alert("Buy reward?", isPresented: $showPurchaseConfirm, presenting: rewardToBuy) { reward in
+            Button("Cancel", role: .cancel) { }
+            Button("Buy for \(reward.cost.formatted())g") { buy(reward) }
+        } message: { reward in
+            Text("\(reward.name). You'll have \((gameEngine.player.gold - reward.cost).formatted())g left.")
+        }
+    }
+
+    // MARK: inventory — bought, not yet used
+
+    private var inventoryCard: some View {
+        GWCard(paddingX: 14, paddingY: 12) {
+            VStack(spacing: 4) {
+                GWSectionLabel(left: "INVENTORY", right: "\(market.unredeemedRewards.count) READY")
+                ForEach(market.unredeemedRewards) { purchase in
+                    HStack(spacing: 10) {
+                        Image(systemName: purchase.reward.icon)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(GW.amber)
+                            .frame(width: 22)
+                        Text(purchase.reward.name)
+                            .font(GW.sans(13, weight: .medium))
+                            .foregroundStyle(GW.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        Button { market.redeemReward(purchase) } label: {
+                            GWPill(text: "USE",
+                                   color: GW.cyan,
+                                   bg: GW.cyan.opacity(0.07),
+                                   border: GW.cyan.opacity(0.33))
+                                .frame(minWidth: 54, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(GWPressStyle())
+                        .accessibilityLabel("Use \(purchase.reward.name)")
+                    }
+                }
+            }
+        }
+    }
+
+    private var addRewardButton: some View {
+        Button { showCustomReward = true } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "plus")
+                Text("Add your own reward")
+                Spacer()
+            }
+            .font(GW.sans(13, weight: .medium))
+            .foregroundStyle(GW.mute)
+            .padding(14)
+            .contentShape(Rectangle())
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(style: StrokeStyle(lineWidth: 1, dash: [4]))
+                    .foregroundStyle(GW.hairlineHi)
+            )
+        }
+        .buttonStyle(GWPressStyle(scale: 0.98))
     }
 
     // MARK: header / featured
@@ -66,6 +134,8 @@ struct GlassworkShopView: View {
                    border: GW.amber.opacity(0.33),
                    glow: GW.amber.opacity(0.33),
                    leadingDot: GW.amber)
+                .contentTransition(.numericText())
+                .animation(.default, value: gameEngine.player.gold)
         }
     }
 
@@ -121,7 +191,7 @@ struct GlassworkShopView: View {
                     }
                     Spacer()
                     Button {
-                        attemptPurchase(hero)
+                        confirmPurchase(hero)
                     } label: {
                         Text("\(hero.cost.formatted())g")
                             .font(GW.sans(12, weight: .semibold))
@@ -131,7 +201,7 @@ struct GlassworkShopView: View {
                             .background(Capsule().fill(GW.gradGold))
                             .shadow(color: GW.gold.opacity(0.35), radius: 8)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(GWPressStyle())
                     .opacity(gameEngine.player.gold >= hero.cost ? 1 : 0.55)
                     .disabled(gameEngine.player.gold < hero.cost)
                 }
@@ -146,11 +216,13 @@ struct GlassworkShopView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 chip(label: "ALL", active: selectedCategory == nil) {
+                    HapticManager.shared.selection()
                     selectedCategory = nil
                 }
                 ForEach(RewardCategory.allCases, id: \.self) { cat in
                     chip(label: cat.rawValue.uppercased(),
                          active: selectedCategory == cat) {
+                        HapticManager.shared.selection()
                         selectedCategory = cat
                     }
                 }
@@ -172,7 +244,8 @@ struct GlassworkShopView: View {
                                                   lineWidth: 1))
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GWPressStyle())
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     // MARK: rewards grid
@@ -185,7 +258,22 @@ struct GlassworkShopView: View {
                                    GridItem(.flexible(), spacing: 10)],
                          spacing: 10) {
             ForEach(grid) { item in
-                rewardCard(item)
+                Button { confirmPurchase(item) } label: {
+                    rewardCard(item)
+                }
+                .buttonStyle(GWPressStyle())
+                .contextMenu { removeMenu(for: item) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func removeMenu(for reward: MarketplaceReward) -> some View {
+        if reward.isCustom {
+            Button(role: .destructive) {
+                market.removeCustomReward(reward)
+            } label: {
+                Label("Remove Reward", systemImage: "trash")
             }
         }
     }
@@ -251,7 +339,7 @@ struct GlassworkShopView: View {
                             .font(GW.mono(11))
                             .foregroundStyle(GW.amber)
                         Spacer()
-                        Text(canAfford ? "BUY" : "NEED")
+                        Text(canAfford ? "BUY" : "NEED \((item.cost - gameEngine.player.gold).formatted())")
                             .font(GW.mono(9, weight: .medium))
                             .tracking(1)
                             .foregroundStyle(canAfford ? GW.cyan : GW.mute)
@@ -272,36 +360,33 @@ struct GlassworkShopView: View {
             }
         }
         .opacity(canAfford ? 1 : 0.55)
-        .onTapGesture { attemptPurchase(item) }
-    }
-
-    private func statusToast(_ message: String) -> some View {
-        Text(message)
-            .font(GW.mono(11))
-            .tracking(1)
-            .foregroundStyle(GW.inkSoft)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(GW.hairline, lineWidth: 1))
-            )
     }
 
     // MARK: action
 
-    private func attemptPurchase(_ reward: MarketplaceReward) {
-        let result = market.purchaseReward(reward, player: &gameEngine.player)
-        lastResultMessage = result.message
-        gameEngine.save()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-            if lastResultMessage == result.message {
-                withAnimation { lastResultMessage = nil }
-            }
+    private func confirmPurchase(_ reward: MarketplaceReward) {
+        guard gameEngine.player.gold >= reward.cost else {
+            HapticManager.shared.purchaseFailed()
+            SystemMessageHelper.show(SystemMessage(
+                type: .warning,
+                title: "Not Enough Gold",
+                message: "\(reward.name) needs \((reward.cost - gameEngine.player.gold).formatted()) more gold.",
+                duration: 2.5
+            ))
+            return
         }
+        rewardToBuy = reward
+        showPurchaseConfirm = true
+    }
+
+    private func buy(_ reward: MarketplaceReward) {
+        let result = gameEngine.purchase(reward)
+        SystemMessageHelper.show(SystemMessage(
+            type: result.success ? .success : .warning,
+            title: result.success ? "Purchased" : "Purchase Blocked",
+            message: result.message,
+            duration: 3
+        ))
     }
 
     // MARK: helpers

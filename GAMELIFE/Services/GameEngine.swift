@@ -98,6 +98,12 @@ class GameEngine: ObservableObject {
         // Load recent activity log
         self.recentActivity = ActivityLogDataManager.shared.loadActivityLog()
 
+        // Unopened loot survives relaunches
+        self.pendingLootBoxes = QuestDataManager.shared.loadLootBoxes()
+
+        // Whatever is on disk is the reference point for "did this device change anything?"
+        CloudKitSyncManager.shared.establishBaseline(cloudContent)
+
         // Reconcile the active title with the attribute-derived class title so
         // existing profiles migrate off the old rank-name titles immediately.
         syncClassTitle()
@@ -116,8 +122,10 @@ class GameEngine: ObservableObject {
         // Set up health data observers
         setupHealthKitObservers()
         setupLocationQuestObservers()
+        setupForegroundObserver()
         setupCloudKitSync()
         Task { @MainActor [weak self] in
+            self?.restoreActiveDungeonIfNeeded()
             await self?.syncDynamicBossGoals()
         }
         evaluateAchievementsIfNeeded()
@@ -127,6 +135,10 @@ class GameEngine: ObservableObject {
 
     /// Complete a daily quest and award rewards
     func completeQuest(_ quest: DailyQuest, sendSystemNotification: Bool = true) -> QuestCompletionResult {
+        // Roll expired quests over first. Otherwise a completion made just after
+        // midnight lands on yesterday's cycle and is wiped by the next refresh.
+        refreshQuestCyclesIfNeeded()
+
         guard let index = dailyQuests.firstIndex(where: { $0.id == quest.id }) else {
             return QuestCompletionResult(success: false, message: "Quest not found")
         }
@@ -253,6 +265,8 @@ class GameEngine: ObservableObject {
         subtaskIDs: [UUID],
         sendSystemNotification: Bool
     ) -> QuestCompletionResult {
+        refreshQuestCyclesIfNeeded()
+
         guard let index = dailyQuests.firstIndex(where: { $0.id == questID }) else {
             return QuestCompletionResult(success: false, message: "Quest not found")
         }
@@ -320,12 +334,6 @@ class GameEngine: ObservableObject {
             ? dailyQuests[index].subtasks[subtaskIndices[0]].title
             : "\(subtaskIndices.count) subtasks"
 
-        applyLinkedQuestDamage(
-            for: dailyQuests[index],
-            completedUnitIndices: Array(subtaskIndices),
-            totalUnits: subtaskCount
-        )
-
         var isCritical = false
         var lootBox: LootBox?
         var leveledUpData: LevelUpData?
@@ -376,6 +384,14 @@ class GameEngine: ObservableObject {
             HapticManager.shared.success()
         }
 
+        // Last on purpose: defeating a boss can remove its generated quest from
+        // `dailyQuests`, which invalidates `index` for anything that follows.
+        applyLinkedQuestDamage(
+            for: questBeforeCompletion,
+            completedUnitIndices: Array(subtaskIndices),
+            totalUnits: subtaskCount
+        )
+
         AnalyticsManager.shared.trackFeature(completedQuest ? "quest_completed" : "quest_subtask_completed")
         AnalyticsManager.shared.trackFeature("quest_tracking_\(questBeforeCompletion.trackingType.rawValue)")
         if questBeforeCompletion.isOptional {
@@ -392,7 +408,7 @@ class GameEngine: ObservableObject {
             message: completedQuest ? (isCritical ? "CRITICAL SUCCESS!" : "Quest Complete!") : "Subtask Complete!",
             xpAwarded: xpAwarded,
             goldAwarded: goldAwarded,
-            statGains: dailyQuests[index].targetStats.map { ($0, statXPAwarded) },
+            statGains: questBeforeCompletion.targetStats.map { ($0, statXPAwarded) },
             isCritical: isCritical,
             lootBox: lootBox,
             leveledUp: leveledUpData,
@@ -430,7 +446,11 @@ class GameEngine: ObservableObject {
 
     // MARK: - Quest Management
 
+    // Undo restores a whole-state snapshot, so any other mutation has to retire
+    // it first. Otherwise undoing a completion would also revert that change.
+
     func saveQuest(_ quest: DailyQuest, replacing existingQuestID: UUID? = nil) {
+        clearQuestCompletionUndoSnapshot()
         let isEditing = existingQuestID != nil
         let previousQuest = existingQuestID.flatMap { questID in
             dailyQuests.first(where: { $0.id == questID })
@@ -454,6 +474,7 @@ class GameEngine: ObservableObject {
     }
 
     func deleteQuest(_ questID: UUID) {
+        clearQuestCompletionUndoSnapshot()
         let deletedQuest = dailyQuests.first(where: { $0.id == questID })
         dailyQuests.removeAll { $0.id == questID }
 
@@ -478,6 +499,7 @@ class GameEngine: ObservableObject {
     func deleteBossFight(_ bossID: UUID) {
         guard let boss = activeBossFights.first(where: { $0.id == bossID }) else { return }
 
+        clearQuestCompletionUndoSnapshot()
         activeBossFights.removeAll { $0.id == bossID }
 
         if let generatedQuestID = boss.dynamicGoal?.generatedQuestID {
@@ -497,8 +519,16 @@ class GameEngine: ObservableObject {
         save()
     }
 
+    /// Whether there is anything a fresh start would destroy.
+    var hasProgress: Bool {
+        player.totalXP > 0 || !dailyQuests.isEmpty || !activeBossFights.isEmpty
+    }
+
     func startFreshProfile(named name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        dailyQuests.forEach { NotificationManager.shared.removeQuestReminder(questID: $0.id) }
+        stopDungeonTimer()
+
         player = Player(name: trimmed.isEmpty ? "Hunter" : trimmed)
         dailyQuests = []
         activeBossFights = []
@@ -507,6 +537,7 @@ class GameEngine: ObservableObject {
         pendingPenalties = []
         recentActivity = []
         isInDungeon = false
+        QuestDataManager.shared.overwriteQuestHistory([])
 
         LocationManager.shared.removeAllGeofences()
         clearQuestCompletionUndoSnapshot()
@@ -524,6 +555,7 @@ class GameEngine: ObservableObject {
             }
             dailyQuests[index].expiresAt = dailyQuests[index].resolvedFrequency.nextResetDate(from: now)
         }
+        clearQuestCompletionUndoSnapshot()
         AnalyticsManager.shared.trackFeature("quest_progress_reset")
         save()
     }
@@ -701,6 +733,7 @@ class GameEngine: ObservableObject {
         autoGenerateGoalQuest: Bool = false,
         deadline: Date?
     ) -> BossFight {
+        clearQuestCompletionUndoSnapshot()
         let resolvedMaxHP: Int
         if let dynamicGoal {
             resolvedMaxHP = scaledDynamicBossMaxHP(
@@ -769,6 +802,7 @@ class GameEngine: ObservableObject {
 
     func updateDynamicBossCurrentValue(bossId: UUID, currentValue: Double) {
         guard let index = activeBossFights.firstIndex(where: { $0.id == bossId }) else { return }
+        clearQuestCompletionUndoSnapshot()
         let wasDefeated = activeBossFights[index].isDefeated
         let sanitizedValue = currentValue.isFinite ? currentValue : 0
         activeBossFights[index].updateDynamicGoalCurrentValue(sanitizedValue)
@@ -787,6 +821,7 @@ class GameEngine: ObservableObject {
     func addMicroTask(to bossId: UUID, title: String, difficulty: QuestDifficulty) {
         guard let index = activeBossFights.firstIndex(where: { $0.id == bossId }) else { return }
 
+        clearQuestCompletionUndoSnapshot()
         let task = MicroTask(title: title, difficulty: difficulty)
         activeBossFights[index].microTasks.append(task)
         save()
@@ -798,6 +833,10 @@ class GameEngine: ObservableObject {
               let taskIndex = activeBossFights[bossIndex].microTasks.firstIndex(where: { $0.id == taskId }) else {
             return nil
         }
+        // Each strike lands once; a double tap must not deal damage twice.
+        guard !activeBossFights[bossIndex].microTasks[taskIndex].isCompleted else { return nil }
+
+        clearQuestCompletionUndoSnapshot()
 
         // Mark task as completed
         activeBossFights[bossIndex].microTasks[taskIndex].isCompleted = true
@@ -911,42 +950,72 @@ class GameEngine: ObservableObject {
 
     /// Start a dungeon (deep work session)
     func startDungeon(minutes: Int, title: String = "Deep Work Session") {
-        let dungeon = Dungeon(
+        guard !isInDungeon else { return }
+
+        var dungeon = Dungeon(
             title: title,
             durationMinutes: minutes
         )
+        dungeon.start()
 
         activeDungeon = dungeon
-        activeDungeon?.start()
         isInDungeon = true
-
-        // Start timer
-        dungeonTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            Task { @MainActor [weak self] in
-                self?.tickDungeon()
-            }
-        }
+        QuestDataManager.shared.saveActiveDungeon(dungeon)
+        startDungeonTimer()
+        HapticManager.shared.trainingStarted()
 
         // Send notification
         NotificationManager.shared.scheduleDungeonEndNotification(in: minutes)
     }
 
-    /// Tick the dungeon timer
+    /// Pick a running session back up after a relaunch. If it finished while the
+    /// app was closed, the rewards land now.
+    private func restoreActiveDungeonIfNeeded() {
+        guard !isInDungeon,
+              let dungeon = QuestDataManager.shared.loadActiveDungeon(),
+              dungeon.isActive else { return }
+
+        activeDungeon = dungeon
+        isInDungeon = true
+        startDungeonTimer()
+        tickDungeon()
+    }
+
+    private func startDungeonTimer() {
+        dungeonTimer?.invalidate()
+        dungeonTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickDungeon()
+            }
+        }
+    }
+
+    /// Stops the countdown and forgets the persisted session.
+    private func stopDungeonTimer() {
+        dungeonTimer?.invalidate()
+        dungeonTimer = nil
+        NotificationManager.shared.cancelDungeonNotification()
+        QuestDataManager.shared.saveActiveDungeon(nil)
+    }
+
+    /// Advance the dungeon to the current wall-clock time. iOS suspends timers
+    /// while the phone is locked, so counting ticks would lose that focus time.
     private func tickDungeon() {
-        activeDungeon?.tick()
+        guard isInDungeon else { return }
+        activeDungeon?.sync(to: Date())
 
         if activeDungeon?.isComplete == true {
             completeDungeon()
         }
     }
 
-    /// Complete a dungeon successfully
+    /// Complete a dungeon successfully. `isInDungeon` marks a session that has
+    /// not paid out yet, so rewards are granted exactly once.
     func completeDungeon() {
-        guard let dungeon = activeDungeon else { return }
-
-        dungeonTimer?.invalidate()
-        dungeonTimer = nil
+        guard isInDungeon, let dungeon = activeDungeon else { return }
+        isInDungeon = false
+        stopDungeonTimer()
+        clearQuestCompletionUndoSnapshot()
 
         // Award rewards
         let xp = dungeon.xpReward
@@ -962,28 +1031,41 @@ class GameEngine: ObservableObject {
 
         // Update counter
         player.dungeonsClearedCount += 1
+        logActivity(
+            type: .questCompleted,
+            title: "Dungeon cleared · \(dungeon.title)",
+            detail: "+\(xp) XP · +\(gold) g · \(dungeon.durationMinutes) min"
+        )
 
-        // Clear state
+        // Keep the finished dungeon around so the UI can show the result.
         activeDungeon?.complete()
-        isInDungeon = false
         evaluateAchievementsIfNeeded()
+        HapticManager.shared.trainingCompleted()
 
         save()
 
-        // Send celebration notification
-        NotificationManager.shared.sendDungeonClearedNotification(
-            dungeonName: dungeon.title,
-            xp: xp
-        )
+        // If the session ended while the app was suspended, the scheduled
+        // notification already announced it.
+        let endedAt = dungeon.startedAt?.addingTimeInterval(TimeInterval(dungeon.totalSeconds)) ?? Date()
+        if Date().timeIntervalSince(endedAt) < 5 {
+            NotificationManager.shared.sendDungeonClearedNotification(
+                dungeonName: dungeon.title,
+                xp: xp
+            )
+        }
+    }
+
+    /// Clear the finished-session screen and return to the picker.
+    func dismissCompletedDungeon() {
+        guard !isInDungeon else { return }
+        activeDungeon = nil
     }
 
     /// Fail/abandon a dungeon
     func failDungeon() {
-        guard activeDungeon != nil else { return }
+        guard isInDungeon else { return }
 
-        dungeonTimer?.invalidate()
-        dungeonTimer = nil
-
+        stopDungeonTimer()
         activeDungeon?.fail()
 
         // Apply penalty
@@ -1001,15 +1083,17 @@ class GameEngine: ObservableObject {
     /// for time invested. If `progress >= 1`, this is equivalent to
     /// completing the dungeon naturally.
     func endDungeonEarly() {
+        guard isInDungeon else { return }
+        activeDungeon?.sync(to: Date())
         guard let dungeon = activeDungeon else { return }
-
-        dungeonTimer?.invalidate()
-        dungeonTimer = nil
 
         if dungeon.isComplete {
             completeDungeon()
             return
         }
+
+        stopDungeonTimer()
+        clearQuestCompletionUndoSnapshot()
 
         let progress = max(0, min(1, dungeon.progress))
         let partialXP = Int((Double(dungeon.xpReward) * progress).rounded())
@@ -1061,6 +1145,7 @@ class GameEngine: ObservableObject {
             return []
         }
 
+        clearQuestCompletionUndoSnapshot()
         pendingLootBoxes[index].isOpened = true
         let contents = pendingLootBoxes[index].contents
 
@@ -1205,8 +1290,12 @@ class GameEngine: ObservableObject {
         if missedQuestCount > 0 {
             if consumeRestDayPassIfAvailable() {
                 // Planned rest day: no HP loss, streak preserved.
+                bridgeStreakGap(referenceDate: referenceDate)
             } else {
                 let usedStreakShield = consumeStreakShieldIfNeeded()
+                if usedStreakShield {
+                    bridgeStreakGap(referenceDate: referenceDate)
+                }
                 applyMissedQuestDamage(
                     for: missedQuestCount,
                     damageWeight: missedQuestDamageWeight,
@@ -1217,8 +1306,20 @@ class GameEngine: ObservableObject {
         }
 
         if didChange {
-            save()
+            // Rollover is derived from the clock and every device does it for
+            // itself, so it must not outrank real progress made elsewhere.
+            clearQuestCompletionUndoSnapshot()
+            save(isUserChange: false)
         }
+    }
+
+    /// Treat the days covered by a shield or rest pass as active. Without this
+    /// the next completion sees a 2+ day gap and restarts the streak at 1.
+    private func bridgeStreakGap(referenceDate: Date) {
+        player.lastActiveDate = GameFormulas.bridgedLastActiveDate(
+            player.lastActiveDate,
+            referenceDate: referenceDate
+        )
     }
 
     private func applyMissedQuestDamage(for missedQuestCount: Int, damageWeight: Double, preserveStreak: Bool) {
@@ -1500,7 +1601,7 @@ class GameEngine: ObservableObject {
         }
 
         if didChange {
-            save()
+            save(isUserChange: false)
         }
     }
 
@@ -1671,16 +1772,6 @@ class GameEngine: ObservableObject {
     private func setupCloudKitSync() {
         CloudKitSyncManager.shared.start()
 
-        NotificationCenter.default
-            .publisher(for: UIApplication.willEnterForegroundNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    await self?.syncFromCloudIfNeeded()
-                }
-            }
-            .store(in: &cancellables)
-
         cloudSyncTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.syncFromCloudIfNeeded()
@@ -1688,12 +1779,41 @@ class GameEngine: ObservableObject {
         }
 
         Task { @MainActor [weak self] in
-            await self?.syncFromCloudIfNeeded(force: true)
+            await self?.syncFromCloudIfNeeded()
         }
     }
 
-    private func syncFromCloudIfNeeded(force: Bool = false) async {
-        guard let snapshot = await CloudKitSyncManager.shared.fetchLatestSnapshotIfNewer(force: force) else {
+    private func setupForegroundObserver() {
+        NotificationCenter.default
+            .publisher(for: UIApplication.willEnterForegroundNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.tickDungeon()
+                    // Pull first so last night's progress from another device
+                    // counts before missed-quest penalties are worked out.
+                    await self?.syncFromCloudIfNeeded()
+                    self?.refreshQuestCyclesIfNeeded()
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    /// The part of the game state that is shared through iCloud.
+    private var cloudContent: CloudSyncContent {
+        CloudSyncContent(
+            player: player,
+            dailyQuests: dailyQuests,
+            bossFights: activeBossFights,
+            recentActivity: recentActivity,
+            questHistory: QuestDataManager.shared.loadQuestHistory(),
+            trackedLocations: LocationDataManager.shared.loadLocations(),
+            pendingLootBoxes: pendingLootBoxes
+        )
+    }
+
+    private func syncFromCloudIfNeeded() async {
+        guard let snapshot = await CloudKitSyncManager.shared.fetchLatestSnapshotIfNewer() else {
             return
         }
         applyCloudSnapshot(snapshot)
@@ -1704,6 +1824,11 @@ class GameEngine: ObservableObject {
         dailyQuests = snapshot.dailyQuests
         activeBossFights = snapshot.bossFights
         recentActivity = snapshot.recentActivity
+        // Absent in snapshots written by older app versions.
+        if let boxes = snapshot.pendingLootBoxes {
+            pendingLootBoxes = boxes
+        }
+        clearQuestCompletionUndoSnapshot()
 
         QuestDataManager.shared.overwriteQuestHistory(snapshot.questHistory)
         LocationDataManager.shared.saveLocations(snapshot.trackedLocations)
@@ -1714,7 +1839,7 @@ class GameEngine: ObservableObject {
         dailyQuests.forEach { NotificationManager.shared.scheduleQuestReminder(for: $0) }
 
         save(syncToCloud: false)
-        CloudKitSyncManager.shared.markLocalStateApplied(at: snapshot.updatedAt)
+        CloudKitSyncManager.shared.markRemoteApplied(at: snapshot.updatedAt, content: cloudContent)
         SystemMessageHelper.showInfo("Cloud Sync", "Pulled latest progress from iCloud.")
     }
 
@@ -1800,6 +1925,9 @@ class GameEngine: ObservableObject {
             let wasDefeated = activeBossFights[bossIndex].isDefeated
             let previousHP = activeBossFights[bossIndex].currentHP
 
+            // Skip no-op refreshes: writing would republish state and re-stamp
+            // `lastUpdatedAt` every few minutes for nothing.
+            guard activeBossFights[bossIndex].dynamicGoal?.currentValue != currentValue else { continue }
             activeBossFights[bossIndex].updateDynamicGoalCurrentValue(currentValue)
 
             if activeBossFights[bossIndex].currentHP != previousHP {
@@ -1856,7 +1984,7 @@ class GameEngine: ObservableObject {
         var autoCompletedRewards: [(title: String, xp: Int, gold: Int)] = []
 
         let healthKitQuestIDs = dailyQuests
-            .filter { $0.trackingType == .healthKit }
+            .filter { $0.trackingType == .healthKit && $0.status != .completed }
             .map(\.id)
 
         for questID in healthKitQuestIDs {
@@ -1868,8 +1996,11 @@ class GameEngine: ObservableObject {
             guard isExternalRefreshTokenCurrent(refreshToken) else { return }
 
             guard let latestIndex = dailyQuests.firstIndex(where: { $0.id == questID }) else { continue }
+            guard dailyQuests[latestIndex].status != .completed else { continue }
             let sanitizedProgress = sanitizeProgress(progress)
-            dailyQuests[latestIndex].currentProgress = sanitizedProgress
+            if dailyQuests[latestIndex].currentProgress != sanitizedProgress {
+                dailyQuests[latestIndex].currentProgress = sanitizedProgress
+            }
 
             // Auto-complete if 100%
             if sanitizedProgress >= 1.0 && dailyQuests[latestIndex].status != .completed {
@@ -1912,11 +2043,14 @@ class GameEngine: ObservableObject {
     }
 
     /// Save all game data
-    func save(syncToCloud: Bool = true) {
+    /// - Parameter isUserChange: `false` for changes the clock causes on every
+    ///   device (cycle rollover), which should not trigger an upload by themselves.
+    func save(syncToCloud: Bool = true, isUserChange: Bool = true) {
         syncClassTitle()
         PlayerDataManager.shared.savePlayer(player)
         QuestDataManager.shared.saveDailyQuests(dailyQuests)
         QuestDataManager.shared.saveBossFights(activeBossFights)
+        QuestDataManager.shared.saveLootBoxes(pendingLootBoxes)
         ActivityLogDataManager.shared.saveActivityLog(recentActivity)
         WidgetSnapshotStore.shared.publish(
             player: player,
@@ -1925,12 +2059,7 @@ class GameEngine: ObservableObject {
         )
         NotificationManager.shared.refreshPersonalizedReminderPlan()
         if syncToCloud {
-            CloudKitSyncManager.shared.queueUpload(
-                player: player,
-                dailyQuests: dailyQuests,
-                bossFights: activeBossFights,
-                recentActivity: recentActivity
-            )
+            CloudKitSyncManager.shared.queueUpload(cloudContent, isUserChange: isUserChange)
         }
         if WCSession.isSupported() {
             #if targetEnvironment(simulator)
@@ -1959,6 +2088,37 @@ class GameEngine: ObservableObject {
         let entry = ActivityLogEntry(type: type, title: title, detail: detail)
         ActivityLogDataManager.shared.appendActivity(entry)
         recentActivity = ActivityLogDataManager.shared.loadActivityLog()
+    }
+
+    // MARK: - Shop
+
+    /// Buy a reward. Retires any pending undo, which would otherwise refund the
+    /// gold while leaving the item in the purchase history.
+    func purchase(_ reward: MarketplaceReward) -> PurchaseResult {
+        clearQuestCompletionUndoSnapshot()
+        let result = MarketplaceManager.shared.purchaseReward(reward, player: &player)
+        save()
+        return result
+    }
+
+    // MARK: - Quest Priority
+
+    /// Open quests, most urgent first. Same ranking the widgets use.
+    var nextUpQuests: [DailyQuest] {
+        let open = dailyQuests.filter { $0.status != .completed }
+        var scores: [UUID: Double] = [:]
+        for quest in open {
+            scores[quest.id] = WidgetSnapshotStore.shared.questPriorityScore(
+                quest,
+                bossFights: activeBossFights,
+                playerLevel: player.level
+            )
+        }
+        return open.sorted { lhs, rhs in
+            let left = scores[lhs.id] ?? 0
+            let right = scores[rhs.id] ?? 0
+            return left == right ? lhs.title < rhs.title : left > right
+        }
     }
 
     // MARK: - Achievement System

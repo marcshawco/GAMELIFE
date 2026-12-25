@@ -28,6 +28,10 @@ struct ModelLogicTestsMain {
         testDynamicBossGoalProgressMath()
         testQuestMetricProgressFormatting()
         testQuestHistoryOverwriteRoundTrip()
+        testDungeonFollowsWallClock()
+        testStreakBridge()
+        testCloudSyncConflictRules()
+        testCloudSyncIgnoresDerivedChanges()
         print("All model logic tests passed")
     }
 
@@ -303,6 +307,72 @@ struct ModelLogicTestsMain {
         expect(QuestProgressFormatter.metricDisplay(0.12) == "0.1", "Metric formatter should keep one decimal for partial progress")
         expect(QuestProgressFormatter.metricDisplay(2.0) == "2", "Metric formatter should render whole numbers as integers")
         expect(QuestProgressFormatter.metricDisplay(2.56) == "2.6", "Metric formatter should round to one decimal place")
+    }
+
+    private static func testDungeonFollowsWallClock() {
+        var dungeon = Dungeon(title: "Focus", durationMinutes: 25)
+        dungeon.start()
+        let start = dungeon.startedAt!
+
+        dungeon.sync(to: start.addingTimeInterval(10 * 60))
+        expect(dungeon.elapsedSeconds == 600, "Dungeon should count time spent in the background")
+        dungeon.sync(to: start.addingTimeInterval(60))
+        expect(dungeon.elapsedSeconds == 600, "Dungeon time should not run backwards")
+        dungeon.sync(to: start.addingTimeInterval(3 * 60 * 60))
+        expect(dungeon.isComplete && !dungeon.isActive, "Overdue dungeon should complete")
+        expect(dungeon.elapsedSeconds == dungeon.totalSeconds, "Elapsed time should cap at the session length")
+    }
+
+    private static func testStreakBridge() {
+        let calendar = Calendar.current
+        let now = Date()
+        let today = calendar.startOfDay(for: now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
+        let threeDaysAgo = calendar.date(byAdding: .day, value: -3, to: today)!
+
+        expect(GameFormulas.bridgedLastActiveDate(threeDaysAgo, referenceDate: now) == yesterday, "Protected days should count up to yesterday")
+        expect(GameFormulas.bridgedLastActiveDate(today, referenceDate: now) == today, "Bridge should never move the date back")
+        expect(GameFormulas.bridgedLastActiveDate(nil, referenceDate: now) == nil, "Bridge should not invent activity")
+    }
+
+    private static func testCloudSyncConflictRules() {
+        let synced = Date(timeIntervalSince1970: 1_000)
+        func applies(_ remote: TimeInterval, modified: TimeInterval?, lastSynced: Date? = synced) -> Bool {
+            CloudSyncPolicy.shouldApplyRemote(
+                remoteUpdatedAt: Date(timeIntervalSince1970: remote),
+                lastSyncedAt: lastSynced,
+                localModifiedAt: modified.map(Date.init(timeIntervalSince1970:)),
+                tolerance: 1
+            )
+        }
+
+        expect(applies(500, modified: nil, lastSynced: nil), "A new install should restore from the cloud")
+        expect(!applies(1_000, modified: nil), "An already-synced snapshot should not be re-applied")
+        expect(applies(2_000, modified: nil), "An idle device should accept newer progress")
+        expect(!applies(2_000, modified: 3_000), "Newer unsent local progress should survive")
+        expect(applies(3_000, modified: 2_000), "Newer remote progress should win")
+    }
+
+    private static func testCloudSyncIgnoresDerivedChanges() {
+        let steps = DailyQuest(title: "Steps", description: "", targetStats: [.vitality], trackingType: .healthKit)
+        let manual = DailyQuest(title: "Read", description: "", targetStats: [.intelligence])
+        let content = CloudSyncContent(
+            player: Player(name: "Hunter"),
+            dailyQuests: [steps, manual],
+            bossFights: [],
+            recentActivity: [],
+            questHistory: [],
+            trackedLocations: [],
+            pendingLootBoxes: []
+        )
+
+        var drifted = content
+        drifted.dailyQuests[0].currentProgress = 0.4
+        expect(CloudSyncPolicy.fingerprint(of: drifted) == CloudSyncPolicy.fingerprint(of: content), "Health progress should not count as a local change")
+
+        var completed = content
+        completed.dailyQuests[1].status = .completed
+        expect(CloudSyncPolicy.fingerprint(of: completed) != CloudSyncPolicy.fingerprint(of: content), "Completing a quest should count as a local change")
     }
 
     private static func testQuestHistoryOverwriteRoundTrip() {

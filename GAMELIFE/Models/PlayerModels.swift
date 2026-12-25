@@ -738,6 +738,20 @@ struct GameFormulas {
         min(1.0 + (Double(streak) * 0.05), 2.0)
     }
 
+    /// Last-active date after a shield or rest pass covers a missed day: at
+    /// least yesterday, so completing today's quests continues the streak.
+    static func bridgedLastActiveDate(
+        _ lastActive: Date?,
+        referenceDate: Date,
+        calendar: Calendar = .current
+    ) -> Date? {
+        guard let lastActive,
+              let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: referenceDate)) else {
+            return lastActive
+        }
+        return max(lastActive, yesterday)
+    }
+
     /// Boss damage calculation
     static func bossDamage(taskDifficulty: QuestDifficulty, playerLevel: Int) -> Int {
         let baseDamage = questXP(difficulty: taskDifficulty)

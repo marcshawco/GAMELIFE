@@ -36,27 +36,50 @@ struct GWAurora: View {
                 auroraEllipse(CGPoint(x: w * 1.00, y: h * 0.30), w * 0.70, h * 0.50, GW.cyan.opacity(cyanA))
                 auroraEllipse(CGPoint(x: w * 0.50, y: h * 1.00), w * 0.90, h * 0.60, GW.pink.opacity(pinkB))
             }
-            // Dotted noise grid — adapts to mode so it stays visible without
-            // burning into the surface.
-            Canvas { ctx, size in
-                let step: CGFloat = 14
-                let dark = colorScheme == .dark
-                let dot = dark
-                    ? Color.white.opacity(0.05)
-                    : Color.black.opacity(0.05)
-                let rows = Int(size.height / step) + 1
-                let cols = Int(size.width / step) + 1
-                for r in 0..<rows {
-                    for c in 0..<cols {
-                        let p = CGPoint(x: CGFloat(c) * step, y: CGFloat(r) * step)
-                        ctx.fill(Path(ellipseIn: CGRect(x: p.x - 0.6, y: p.y - 0.6, width: 1.2, height: 1.2)),
-                                 with: .color(dot))
-                    }
-                }
-            }
-            .opacity(0.6)
+            GWDotGrid(opacity: 0.05)
+                .opacity(0.6)
         }
         .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Dot grid
+
+/// Dotted noise texture. Every dot goes into one path, so the canvas issues a
+/// single fill instead of roughly two thousand.
+struct GWDotGrid: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var opacity: Double = 0.05
+
+    var body: some View {
+        let dot = (colorScheme == .dark ? Color.white : Color.black).opacity(opacity)
+        Canvas { ctx, size in
+            let step: CGFloat = 14
+            var dots = Path()
+            for y in stride(from: CGFloat(0), through: size.height, by: step) {
+                for x in stride(from: CGFloat(0), through: size.width, by: step) {
+                    dots.addEllipse(in: CGRect(x: x - 0.6, y: y - 0.6, width: 1.2, height: 1.2))
+                }
+            }
+            ctx.fill(dots, with: .color(dot))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Press feedback
+
+/// Gives tappable cards and buttons an immediate response to touch.
+struct GWPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var scale: CGFloat = 0.96
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
@@ -162,7 +185,7 @@ struct GWPill: View {
         .padding(.horizontal, 8).padding(.vertical, 4)
         .background(
             Capsule()
-                .fill(bg ?? Color.white.opacity(0.05))
+                .fill(bg ?? GW.surface)
                 .overlay(Capsule().stroke(border ?? GW.hairline, lineWidth: 1))
                 .shadow(color: glow ?? .clear, radius: glow == nil ? 0 : 6)
         )
@@ -199,7 +222,7 @@ struct GWButton: View {
             .clipShape(Capsule())
             .shadow(color: shadowColor, radius: 12, x: 0, y: 6)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GWPressStyle())
     }
 
     @ViewBuilder private var background: some View {
@@ -209,7 +232,7 @@ struct GWButton: View {
         case .gold:    GW.gradGold
         case .ghost:
             ZStack {
-                Color.white.opacity(0.06)
+                GW.surface
                 Capsule().stroke(GW.hairline, lineWidth: 1)
             }
         }
@@ -244,15 +267,18 @@ struct GWBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.06))
+                Capsule().fill(GW.surface2)
                 Capsule()
                     .fill(gradient)
                     .frame(width: max(0, min(1, pct)) * geo.size.width)
                     .shadow(color: glow ? GW.pink.opacity(0.55) : .clear,
                             radius: glow ? 6 : 0)
+                    .animation(.spring(response: 0.55, dampingFraction: 0.85), value: pct)
             }
         }
         .frame(height: height)
+        // Every bar sits next to a text value, so VoiceOver can skip it.
+        .accessibilityHidden(true)
     }
 }
 

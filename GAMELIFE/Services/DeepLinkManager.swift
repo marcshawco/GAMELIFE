@@ -39,7 +39,20 @@ final class DeepLinkManager: ObservableObject {
 
     func handle(_ url: URL) {
         guard let route = parse(url) else { return }
+        open(route)
+    }
+
+    /// Navigate from inside the app using the same path as external links.
+    func open(_ route: AppDeepLinkRoute) {
         pendingLink = PendingDeepLink(route: route)
+    }
+
+    /// The destination screen calls this once it has handled the link, so the
+    /// link isn't replayed the next time that screen appears.
+    func consume(_ link: PendingDeepLink) {
+        if pendingLink == link {
+            pendingLink = nil
+        }
     }
 
     private func parse(_ url: URL) -> AppDeepLinkRoute? {

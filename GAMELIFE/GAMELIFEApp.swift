@@ -138,9 +138,9 @@ struct RootView: View {
         }
         .onAppear {
             AnalyticsManager.shared.trackScreenView("splash")
-            // Show splash for 2 seconds
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                withAnimation(.easeOut(duration: 0.5)) {
+            // Just long enough for the brand animation to land
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                withAnimation(.easeOut(duration: 0.35)) {
                     showSplash = false
                 }
             }
@@ -159,6 +159,7 @@ struct SplashView: View {
     @State private var showBrand = false
     @State private var showStatus = false
     @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -198,6 +199,7 @@ struct SplashView: View {
             withAnimation(.easeOut(duration: 0.45).delay(0.35)) {
                 showStatus = true
             }
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.45).repeatForever(autoreverses: true).delay(0.25)) {
                 pulse = true
             }

@@ -12,11 +12,15 @@ import SwiftUI
 
 struct GlassworkLevelUpView: View {
     let data: LevelUpData
+    let onViewStats: () -> Void
     let onDismiss: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var bigNumberScale: CGFloat = 0.2
     @State private var bigNumberOpacity: Double = 0
     @State private var raysOpacity: Double = 0
+    @State private var detailsShown = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -24,7 +28,7 @@ struct GlassworkLevelUpView: View {
 
             heavyAurora.ignoresSafeArea()
             goldRays.opacity(raysOpacity).ignoresSafeArea()
-            dotGrid.ignoresSafeArea()
+            GWDotGrid(opacity: 0.08).opacity(0.55).ignoresSafeArea()
 
             VStack(spacing: 10) {
                 Text("[ SYSTEM ANNOUNCEMENT ]")
@@ -57,11 +61,12 @@ struct GlassworkLevelUpView: View {
             unlockedCard
                 .padding(.horizontal, 22)
                 .frame(maxHeight: .infinity, alignment: .center)
-                .offset(y: 60)
+                .offset(y: detailsShown || reduceMotion ? 60 : 90)
+                .opacity(detailsShown ? 1 : 0)
 
             HStack(spacing: 10) {
-                GWButton(label: "STATS", variant: .ghost) { onDismiss() }
-                GWButton(label: "CLAIM & CONTINUE", variant: .gold) { onDismiss() }
+                GWButton(label: "STATS", variant: .ghost) { onViewStats() }
+                GWButton(label: "CONTINUE", variant: .gold) { onDismiss() }
                     .layoutPriority(1.6)
             }
             .padding(.horizontal, 22)
@@ -71,10 +76,16 @@ struct GlassworkLevelUpView: View {
         .foregroundStyle(GW.ink)
         
         .onAppear {
+            if reduceMotion { bigNumberScale = 1 }
             withAnimation(.easeOut(duration: 0.8)) { raysOpacity = 1 }
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.55).delay(0.15)) {
+            withAnimation(reduceMotion
+                          ? .easeOut(duration: 0.3)
+                          : .spring(response: 0.55, dampingFraction: 0.55).delay(0.15)) {
                 bigNumberScale = 1
                 bigNumberOpacity = 1
+            }
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.85).delay(0.4)) {
+                detailsShown = true
             }
         }
     }
@@ -83,7 +94,6 @@ struct GlassworkLevelUpView: View {
 
     private var unlockedCard: some View {
         let levelsGained = max(1, data.newLevel - data.previousLevel)
-        let statPool = levelsGained * 5
         let newStats = data.statsUnlocked.map { $0.rawValue }.joined(separator: " · ")
 
         return GWCard(paddingX: 18, paddingY: 16) {
@@ -92,7 +102,6 @@ struct GlassworkLevelUpView: View {
                     .font(GW.mono(9, weight: .medium))
                     .tracking(2)
                     .foregroundStyle(GW.mute)
-                unlockRow("Stat pool", "+\(statPool) free points", GW.cyan)
                 if !data.statsUnlocked.isEmpty {
                     unlockRow("Stats unlocked", newStats, GW.pink)
                 }
@@ -166,22 +175,5 @@ struct GlassworkLevelUpView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-    }
-
-    private var dotGrid: some View {
-        Canvas { ctx, size in
-            let step: CGFloat = 14
-            let rows = Int(size.height / step) + 1
-            let cols = Int(size.width / step) + 1
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let p = CGPoint(x: CGFloat(c) * step, y: CGFloat(r) * step)
-                    ctx.fill(Path(ellipseIn: CGRect(x: p.x - 0.6, y: p.y - 0.6,
-                                                    width: 1.2, height: 1.2)),
-                             with: .color(Color.white.opacity(0.08)))
-                }
-            }
-        }
-        .opacity(0.55)
     }
 }

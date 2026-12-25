@@ -13,6 +13,12 @@ import SwiftUI
 struct GlassworkStatusView: View {
     @EnvironmentObject var gameEngine: GameEngine
     @State private var showActivityLog = false
+    @State private var revealedLoot: RevealedLoot?
+
+    private struct RevealedLoot {
+        let rarity: LootBox.LootRarity
+        let items: [LootItem]
+    }
 
     var body: some View {
         NavigationStack {
@@ -25,6 +31,10 @@ struct GlassworkStatusView: View {
                             topChip
                             radarCard
                             hpStreakStrip
+                            if revealedLoot != nil || !gameEngine.pendingLootBoxes.isEmpty {
+                                lootCard
+                                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                            }
                             nextUpCard
                             momentsCard
                             Spacer(minLength: 0)
@@ -44,6 +54,7 @@ struct GlassworkStatusView: View {
                             .font(.system(size: 18, weight: .medium))
                             .foregroundStyle(GW.mute)
                     }
+                    .accessibilityLabel("Settings")
                 }
             }
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -98,6 +109,9 @@ struct GlassworkStatusView: View {
                    border: GW.amber.opacity(0.35),
                    glow: GW.amber.opacity(0.35),
                    leadingDot: GW.amber)
+                .contentTransition(.numericText())
+                .animation(.default, value: gameEngine.player.gold)
+                .accessibilityLabel("\(gameEngine.player.gold) gold")
         }
         .padding(.horizontal, 2)
         .padding(.vertical, 4)
@@ -182,6 +196,8 @@ struct GlassworkStatusView: View {
                             .font(GW.display(24, weight: .bold))
                             .tracking(-0.5)
                             .foregroundStyle(GW.cyan)
+                            .contentTransition(.numericText())
+                            .animation(.default, value: gameEngine.player.currentStreak)
                         Text("DAYS")
                             .font(GW.mono(10))
                             .foregroundStyle(GW.mute)
@@ -198,7 +214,7 @@ struct GlassworkStatusView: View {
         let pending = gameEngine.dailyQuests.filter { $0.status != .completed }
         let total = gameEngine.dailyQuests.count
         let done = total - pending.count
-        let preview = Array(pending.prefix(2))
+        let preview = Array(gameEngine.nextUpQuests.prefix(2))
 
         return GWCard(paddingX: 14, paddingY: 12) {
             VStack(spacing: 10) {
@@ -217,10 +233,76 @@ struct GlassworkStatusView: View {
                     .padding(.vertical, 4)
                 } else {
                     ForEach(preview, id: \.id) { q in
-                        questRow(q)
+                        Button {
+                            DeepLinkManager.shared.open(.quests(questID: q.id))
+                        } label: {
+                            questRow(q).contentShape(Rectangle())
+                        }
+                        .buttonStyle(GWPressStyle(scale: 0.98))
+                        .accessibilityHint("Opens the quest")
                     }
                 }
             }
+        }
+    }
+
+    // MARK: loot — opened in place, then collected
+
+    private var lootCard: some View {
+        let box = gameEngine.pendingLootBoxes.first
+        let count = gameEngine.pendingLootBoxes.count
+        return GWCard(paddingX: 14, paddingY: 12, accent: GW.gold) {
+            VStack(spacing: 10) {
+                if let loot = revealedLoot {
+                    GWSectionLabel(left: "\(loot.rarity.rawValue.uppercased()) LOOT", right: "CLAIMED")
+                    ForEach(Array(loot.items.enumerated()), id: \.offset) { _, item in
+                        HStack(spacing: 10) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(GW.gold)
+                                .frame(width: 20)
+                            Text(item.displayName)
+                                .font(GW.sans(13, weight: .medium))
+                                .foregroundStyle(GW.ink)
+                            Spacer()
+                        }
+                    }
+                    GWButton(label: count > 0 ? "NEXT BOX" : "DONE", variant: .ghost) {
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                            revealedLoot = nil
+                        }
+                    }
+                } else if let box {
+                    GWSectionLabel(left: "LOOT", right: count == 1 ? "1 BOX" : "\(count) BOXES")
+                    HStack(spacing: 12) {
+                        Image(systemName: "shippingbox.fill")
+                            .font(.system(size: 24, weight: .semibold))
+                            .foregroundStyle(GW.gold)
+                            .shadow(color: GW.gold.opacity(box.rarity.glowIntensity * 0.6), radius: 10)
+                        Text("\(box.rarity.rawValue) loot box")
+                            .font(GW.sans(13, weight: .medium))
+                            .foregroundStyle(GW.ink)
+                        Spacer()
+                        Button { open(box) } label: {
+                            GWPill(text: "OPEN",
+                                   color: GW.gold,
+                                   bg: GW.gold.opacity(0.08),
+                                   border: GW.gold.opacity(0.35))
+                                .frame(minWidth: 60, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(GWPressStyle())
+                        .accessibilityLabel("Open \(box.rarity.rawValue) loot box")
+                    }
+                }
+            }
+        }
+    }
+
+    private func open(_ box: LootBox) {
+        HapticManager.shared.success()
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.75)) {
+            revealedLoot = RevealedLoot(rarity: box.rarity, items: gameEngine.openLootBox(box))
         }
     }
 
@@ -304,7 +386,7 @@ struct GlassworkStatusView: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(progress > 0 ? GW.cyan.opacity(0.07) : .clear)
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(progress > 0 ? GW.cyan.opacity(0.67) : Color.white.opacity(0.12),
+                    .stroke(progress > 0 ? GW.cyan.opacity(0.67) : GW.hairlineHi,
                             lineWidth: 1)
                 Text("\(Int(progress * 100))")
                     .font(GW.mono(9, weight: .medium))
@@ -317,7 +399,7 @@ struct GlassworkStatusView: View {
                     .font(GW.sans(13, weight: .medium))
                     .foregroundStyle(GW.ink)
                     .lineLimit(1)
-                Text("\(primaryStat) · +\(q.xpReward) XP · +\(q.goldReward)g")
+                Text("\(primaryStat) · +\(q.xpReward) XP" + (q.isOptional ? "" : " · +\(q.goldReward)g"))
                     .font(GW.mono(9))
                     .tracking(0.5)
                     .foregroundStyle(GW.mute)

@@ -23,6 +23,8 @@ struct MainTabView: View {
     // MARK: - System Message State
 
     @State private var currentSystemMessage: SystemMessage?
+    /// Messages that arrived while another banner was showing.
+    @State private var queuedSystemMessages: [SystemMessage] = []
 
     private var bottomNavigationExtraPadding: CGFloat {
         if #available(iOS 18.0, *) {
@@ -91,22 +93,33 @@ struct MainTabView: View {
             // System Message Banner Overlay
             if let message = currentSystemMessage {
                 SystemMessageBanner(message: message) {
-                    withAnimation(.easeOut(duration: 0.3)) {
-                        currentSystemMessage = nil
-                    }
+                    // A second swipe or tap mid-dismissal must not skip a message.
+                    guard currentSystemMessage?.id == message.id else { return }
+                    currentSystemMessage = queuedSystemMessages.isEmpty
+                        ? nil
+                        : queuedSystemMessages.removeFirst()
                 }
-                .transition(.move(edge: .top).combined(with: .opacity))
+                // Fresh identity per message, so each gets its own entrance and
+                // its full display time. The banner animates itself.
+                .id(message.id)
+                .transition(.identity)
                 .zIndex(100)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showSystemMessage)) { notification in
             if let message = notification.object as? SystemMessage {
-                withAnimation(.easeOut(duration: 0.22)) {
+                if currentSystemMessage == nil {
                     currentSystemMessage = message
+                } else {
+                    queuedSystemMessages.append(message)
                 }
             }
         }
         .onAppear {
+            // A widget tap that launched the app arrives before this view exists.
+            if let link = deepLinkManager.pendingLink {
+                follow(link)
+            }
             AnalyticsManager.shared.trackScreenView(GameTab(rawValue: selectedTab)?.title ?? "unknown_tab")
             AnalyticsManager.shared.trackFeature("tab_selected_\(GameTab(rawValue: selectedTab)?.title ?? "unknown")")
         }
@@ -121,18 +134,33 @@ struct MainTabView: View {
         }
         .onChange(of: deepLinkManager.pendingLink) { _, link in
             guard let link else { return }
-            selectedTab = link.route.tabIndex
+            follow(link)
         }
         .sheet(item: $gameEngine.deathPenaltySummary) { summary in
             DeathPenaltySummaryView(summary: summary)
         }
         .fullScreenCover(isPresented: $gameEngine.showLevelUpAlert) {
             if let data = gameEngine.lastLevelUpData {
-                GlassworkLevelUpView(data: data) {
-                    gameEngine.showLevelUpAlert = false
-                }
+                GlassworkLevelUpView(
+                    data: data,
+                    onViewStats: {
+                        selectedTab = GameTab.status.rawValue
+                        gameEngine.showLevelUpAlert = false
+                    },
+                    onDismiss: { gameEngine.showLevelUpAlert = false }
+                )
                 .presentationBackground(.clear)
             }
+        }
+    }
+
+    private func follow(_ link: PendingDeepLink) {
+        selectedTab = link.route.tabIndex
+        switch link.route {
+        case .quests(.some), .bosses(.some):
+            break // The screen consumes it after scrolling to the item.
+        default:
+            deepLinkManager.consume(link)
         }
     }
 }

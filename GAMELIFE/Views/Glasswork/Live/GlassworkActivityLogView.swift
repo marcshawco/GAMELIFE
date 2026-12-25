@@ -12,6 +12,7 @@ import SwiftUI
 struct GlassworkActivityLogView: View {
     @EnvironmentObject var gameEngine: GameEngine
     @Environment(\.dismiss) private var dismiss
+    @State private var history: [QuestHistoryRecord] = []
 
     var body: some View {
         ZStack {
@@ -22,6 +23,10 @@ struct GlassworkActivityLogView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     header
                     summaryStrip
+                    GWCard(paddingX: 14, paddingY: 12) {
+                        QuestHeatmapView(history: history, isCompact: false)
+                    }
+                    trophyLink
                     log
                     Color.clear.frame(height: 20)
                 }
@@ -39,6 +44,7 @@ struct GlassworkActivityLogView: View {
                     .foregroundStyle(GW.cyan)
             }
         }
+        .onAppear { history = QuestDataManager.shared.loadQuestHistory() }
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -56,6 +62,30 @@ struct GlassworkActivityLogView: View {
         }
     }
 
+    private var trophyLink: some View {
+        NavigationLink {
+            TrophyRoomView()
+        } label: {
+            GWCard(paddingX: 14, paddingY: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "trophy.fill")
+                        .foregroundStyle(GW.gold)
+                    Text("Trophy room")
+                        .font(GW.sans(13, weight: .medium))
+                        .foregroundStyle(GW.ink)
+                    Spacer()
+                    Text("\(gameEngine.player.unlockedAchievements.count)/\(AchievementCatalog.all.count)")
+                        .font(GW.mono(11))
+                        .foregroundStyle(GW.mute)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(GW.mute)
+                }
+            }
+        }
+        .buttonStyle(GWPressStyle(scale: 0.98))
+    }
+
     // MARK: summary strip — derived from today's entries
 
     private var summaryStrip: some View {
@@ -68,7 +98,7 @@ struct GlassworkActivityLogView: View {
         return HStack(spacing: 8) {
             summaryCard("QUESTS TODAY", "\(questsToday)", GW.cyan)
             summaryCard("REWARDS",      "\(rewards)",     GW.amber)
-            summaryCard("BOSS HITS",    "\(bosses)",      GW.pink)
+            summaryCard("BOSSES SLAIN",  "\(bosses)",      GW.pink)
         }
     }
 

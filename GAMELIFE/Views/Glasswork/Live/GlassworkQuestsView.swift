@@ -12,11 +12,38 @@ import SwiftUI
 
 struct GlassworkQuestsView: View {
     @EnvironmentObject var gameEngine: GameEngine
+    @ObservedObject private var deepLinks = DeepLinkManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var filter: QuestFilter = .all
+    @State private var editingQuest: DailyQuest?
+    @State private var highlightedQuestID: UUID?
+    /// Reward summary held back while the level-up screen is showing.
+    @State private var messageAfterLevelUp: SystemMessage?
     @State private var showAddSheet = false
     @State private var clearedPayload: ClearedQuestPayload?
     @State private var expandedSubtaskQuestIDs: Set<UUID> = []
     @State private var questPendingDelete: DailyQuest?
     @State private var showDeleteConfirm = false
+
+    enum QuestFilter: String, CaseIterable {
+        case all = "ALL"
+        case daily = "DAILY"
+        case weekly = "WEEKLY+"
+        case boss = "BOSS"
+
+        func matches(_ quest: DailyQuest) -> Bool {
+            switch self {
+            case .all:
+                return true
+            case .daily:
+                return quest.frequency == .hourly || quest.frequency == .daily
+            case .weekly:
+                return quest.frequency != .hourly && quest.frequency != .daily
+            case .boss:
+                return quest.linkedBossID != nil || quest.linkedDynamicBossID != nil
+            }
+        }
+    }
 
     struct ClearedQuestPayload: Identifiable {
         let id = UUID()
@@ -25,6 +52,7 @@ struct GlassworkQuestsView: View {
         let xpAwarded: Int
         let goldAwarded: Int
         let statGains: [(StatType, Int)]
+        let foundLoot: Bool
     }
 
     var body: some View {
@@ -38,21 +66,34 @@ struct GlassworkQuestsView: View {
                 GW.bg.ignoresSafeArea()
                 GWAurora().ignoresSafeArea()
 
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        header(doneCount: doneCount, totalCount: totalCount)
-                        dayProgressCard(pct: dayPct)
-                        filterStrip
-                        questList(quests: quests)
-                        Color.clear.frame(height: 8)
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            header(doneCount: doneCount, totalCount: totalCount)
+                            dayProgressCard(pct: dayPct)
+                            filterStrip
+                            questList(quests: visibleQuests)
+                            Color.clear.frame(height: 8)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 130)
+                        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85),
+                                   value: visibleQuests.map(\.id))
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 130)
+                    .refreshable {
+                        await gameEngine.refreshExternalTrackingTransaction()
+                    }
+                    .onAppear { followDeepLink(proxy) }
+                    .onChange(of: deepLinks.pendingLink) { _, _ in followDeepLink(proxy) }
                 }
             }
 
             HStack {
+                if gameEngine.canUndoLatestQuestCompletion {
+                    undoPill
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
                 Spacer()
                 Button { showAddSheet = true } label: {
                     Text("+")
@@ -63,15 +104,27 @@ struct GlassworkQuestsView: View {
                         .overlay(Circle().stroke(Color.white.opacity(0.1), lineWidth: 1))
                         .shadow(color: GW.pink.opacity(0.4), radius: 14, x: 0, y: 8)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GWPressStyle(scale: 0.9))
+                .accessibilityLabel("Add quest")
             }
+            .padding(.leading, 16)
             .padding(.trailing, 18)
             .padding(.bottom, 16)
+            .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                       value: gameEngine.canUndoLatestQuestCompletion)
         }
         .foregroundStyle(GW.ink)
         
         .sheet(isPresented: $showAddSheet) {
             QuestFormSheet(mode: .add)
+        }
+        .sheet(item: $editingQuest) { quest in
+            QuestFormSheet(mode: .edit(quest))
+        }
+        .onChange(of: gameEngine.showLevelUpAlert) { _, isShowing in
+            guard !isShowing, let message = messageAfterLevelUp else { return }
+            messageAfterLevelUp = nil
+            SystemMessageHelper.show(message)
         }
         .fullScreenCover(item: $clearedPayload) { payload in
             GlassworkQuestClearedModal(
@@ -80,6 +133,7 @@ struct GlassworkQuestsView: View {
                 xpAwarded: payload.xpAwarded,
                 goldAwarded: payload.goldAwarded,
                 statGains: payload.statGains,
+                foundLoot: payload.foundLoot,
                 onClose: { clearedPayload = nil }
             )
             .presentationBackground(.clear)
@@ -138,11 +192,72 @@ struct GlassworkQuestsView: View {
 
     private var filterStrip: some View {
         HStack(spacing: 6) {
-            ForEach(Array(["ALL", "DAILY", "WEEKLY", "BOSS"].enumerated()),
-                    id: \.element) { i, t in
-                GWFilterChip(label: t, active: i == 0)
+            ForEach(QuestFilter.allCases, id: \.self) { option in
+                Button {
+                    guard filter != option else { return }
+                    HapticManager.shared.selection()
+                    filter = option
+                } label: {
+                    GWFilterChip(label: option.rawValue, active: filter == option)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(GWPressStyle())
+                .accessibilityAddTraits(filter == option ? .isSelected : [])
             }
             Spacer()
+        }
+        .padding(.vertical, -8)
+    }
+
+    /// Open quests first, so what's left to do is never below what's done.
+    private var visibleQuests: [DailyQuest] {
+        let matching = gameEngine.dailyQuests.filter(filter.matches)
+        return matching.filter { $0.status != .completed }
+            + matching.filter { $0.status == .completed }
+    }
+
+    private var undoPill: some View {
+        Button {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                _ = gameEngine.undoLastQuestCompletion()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(GW.cyan)
+                Text("Undo \(gameEngine.lastUndoQuestTitle ?? "completion")")
+                    .font(GW.sans(13, weight: .medium))
+                    .foregroundStyle(GW.ink)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(Capsule().fill(.ultraThinMaterial))
+            .overlay(Capsule().stroke(GW.hairlineHi, lineWidth: 1))
+        }
+        .buttonStyle(GWPressStyle())
+    }
+
+    private func followDeepLink(_ proxy: ScrollViewProxy) {
+        guard let link = deepLinks.pendingLink,
+              case .quests(let questID?) = link.route else { return }
+        deepLinks.consume(link)
+        guard gameEngine.dailyQuests.contains(where: { $0.id == questID }) else { return }
+
+        filter = .all
+        // Wait for the tab switch and any filter change to lay out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+                proxy.scrollTo(questID, anchor: .center)
+                highlightedQuestID = questID
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            withAnimation(.easeOut(duration: 0.5)) {
+                if highlightedQuestID == questID { highlightedQuestID = nil }
+            }
         }
     }
 
@@ -153,10 +268,12 @@ struct GlassworkQuestsView: View {
         if quests.isEmpty {
             GWCard(paddingX: 14, paddingY: 18) {
                 VStack(spacing: 6) {
-                    Text("No quests yet")
+                    Text(gameEngine.dailyQuests.isEmpty ? "No quests yet" : "Nothing in this filter")
                         .font(GW.sans(14, weight: .semibold))
                         .foregroundStyle(GW.ink)
-                    Text("Tap the + button to summon your first one.")
+                    Text(gameEngine.dailyQuests.isEmpty
+                         ? "Tap the + button to summon your first one."
+                         : "Switch back to ALL to see every quest.")
                         .font(GW.sans(12))
                         .foregroundStyle(GW.mute)
                 }
@@ -169,8 +286,21 @@ struct GlassworkQuestsView: View {
                     showDeleteConfirm = true
                 }) {
                     questCard(q)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(GW.cyan, lineWidth: 2)
+                                .opacity(highlightedQuestID == q.id ? 1 : 0)
+                                .allowsHitTesting(false)
+                        )
                 }
+                .id(q.id)
+                .transition(.opacity)
                 .contextMenu {
+                    Button {
+                        editingQuest = q
+                    } label: {
+                        Label("Edit Quest", systemImage: "pencil")
+                    }
                     Button(role: .destructive) {
                         questPendingDelete = q
                         showDeleteConfirm = true
@@ -191,8 +321,16 @@ struct GlassworkQuestsView: View {
         return GWCard(paddingX: 14, paddingY: 12) {
             VStack(spacing: 10) {
                 HStack(spacing: 12) {
-                    completionBadge(done: done, active: active, progress: progress)
-                        .onTapGesture { tapComplete(q) }
+                    Button { tapComplete(q) } label: {
+                        completionBadge(done: done, active: active, progress: progress)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(GWPressStyle(scale: 0.85))
+                    .disabled(done)
+                    // 44pt touch target without moving the 28pt badge.
+                    .padding(-8)
+                    .accessibilityLabel(done ? "\(q.title), completed" : "Complete \(q.title)")
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(q.title)
@@ -210,9 +348,10 @@ struct GlassworkQuestsView: View {
                         Text("+\(q.xpReward)")
                             .font(GW.mono(10))
                             .foregroundStyle(GW.cyan)
-                        Text("+\(q.goldReward)g")
+                        // Optional quests pay XP only.
+                        Text(q.isOptional ? "XP ONLY" : "+\(q.goldReward)g")
                             .font(GW.mono(9))
-                            .foregroundStyle(GW.amber)
+                            .foregroundStyle(q.isOptional ? GW.mute : GW.amber)
                     }
                 }
                 if active {
@@ -297,11 +436,11 @@ struct GlassworkQuestsView: View {
                     .padding(.horizontal, 9)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.white.opacity(subtask.isCompleted ? 0.035 : 0.055))
+                            .fill(GW.surface)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                            .stroke(GW.hairline, lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
@@ -329,7 +468,7 @@ struct GlassworkQuestsView: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(done ? GW.cyan
                         : active ? GW.cyan.opacity(0.53)
-                        : Color.white.opacity(0.18),
+                        : GW.hairlineHi,
                         lineWidth: 1.5)
             if done {
                 Text("✓").font(GW.mono(10, weight: .bold)).foregroundStyle(GW.bg)
@@ -352,14 +491,7 @@ struct GlassworkQuestsView: View {
         let result = gameEngine.completeQuest(q)
         guard result.success else { return }
 
-        HapticManager.shared.success()
-        clearedPayload = ClearedQuestPayload(
-            title: q.title,
-            primaryStat: q.targetStats.first?.rawValue ?? "—",
-            xpAwarded: result.xpAwarded,
-            goldAwarded: result.goldAwarded,
-            statGains: result.statGains
-        )
+        presentRewards(result, title: q.title, quest: q)
     }
 
     private func tapSubtask(_ subtask: QuestSubtask, in quest: DailyQuest) {
@@ -367,13 +499,44 @@ struct GlassworkQuestsView: View {
         let result = gameEngine.completeQuestSubtask(questID: quest.id, subtaskID: subtask.id)
         guard result.success else { return }
 
-        HapticManager.shared.success()
+        if result.isQuestComplete {
+            presentRewards(result, title: quest.title, quest: quest)
+        } else {
+            // One step of several: confirm it without interrupting the next tap.
+            SystemMessageHelper.show(SystemMessage(
+                type: .success,
+                title: "Step Cleared",
+                message: rewardSummary(result, title: subtask.title),
+                duration: 2
+            ))
+        }
+    }
+
+    /// The engine already plays the completion haptic.
+    private func presentRewards(_ result: QuestCompletionResult, title: String, quest: DailyQuest) {
+        if gameEngine.showLevelUpAlert {
+            // Two full-screen covers can't present at once, and the level-up wins.
+            messageAfterLevelUp = SystemMessage(
+                type: .questComplete,
+                title: "Quest Complete",
+                message: rewardSummary(result, title: title)
+            )
+            return
+        }
         clearedPayload = ClearedQuestPayload(
-            title: result.isQuestComplete ? quest.title : subtask.title,
+            title: title,
             primaryStat: quest.targetStats.first?.rawValue ?? "—",
             xpAwarded: result.xpAwarded,
             goldAwarded: result.goldAwarded,
-            statGains: result.statGains
+            statGains: result.statGains,
+            foundLoot: result.lootBox != nil
         )
+    }
+
+    private func rewardSummary(_ result: QuestCompletionResult, title: String) -> String {
+        var summary = "\(title) · +\(result.xpAwarded) XP"
+        if result.goldAwarded > 0 { summary += ", +\(result.goldAwarded) gold" }
+        if result.lootBox != nil { summary += ", loot box" }
+        return summary
     }
 }

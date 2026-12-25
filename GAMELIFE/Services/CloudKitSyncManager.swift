@@ -37,11 +37,13 @@ final class CloudKitSyncManager: ObservableObject {
 
     private let localStateUpdatedAtKey = "gamelife_local_state_updated_at"
     private let cloudSyncDeviceIDKey = "gamelife_cloud_sync_device_id"
-    private let cloudUploadMuteUntilKey = "gamelife_cloud_upload_mute_until"
+    private let localModifiedAtKey = "gamelife_local_state_modified_at"
 
     private var didStart = false
     private var uploadWorkItem: DispatchWorkItem?
-    private var lastQueuedPayloadData: Data?
+    /// Fingerprint of the state last seen locally, and of the upload in progress.
+    private var currentFingerprint: Data?
+    private var pendingFingerprint: Data?
     private var lastAvailabilityCheckDate: Date?
 
     private init(container: CKContainer = .default()) {
@@ -64,26 +66,44 @@ final class CloudKitSyncManager: ObservableObject {
         }
     }
 
-    func queueUpload(
-        player: Player,
-        dailyQuests: [DailyQuest],
-        bossFights: [BossFight],
-        recentActivity: [ActivityLogEntry]
-    ) {
+    /// Record the state loaded from disk, so later saves can be compared with it.
+    func establishBaseline(_ content: CloudSyncContent) {
+        currentFingerprint = CloudSyncPolicy.fingerprint(of: content)
+    }
+
+    /// Called on every save. Uploads only when this device holds changes the
+    /// cloud doesn't have. An idle device must stay quiet: re-uploading its old
+    /// state with a fresh timestamp would overwrite progress made elsewhere.
+    func queueUpload(_ content: CloudSyncContent, isUserChange: Bool) {
         guard !isSimulatorRuntime else { return }
+        guard let fingerprint = CloudSyncPolicy.fingerprint(of: content) else {
+            lastSyncEvent = "Cloud snapshot encoding failed."
+            return
+        }
+
+        // Track changes even while offline, so they win over an older snapshot.
+        if fingerprint != currentFingerprint {
+            currentFingerprint = fingerprint
+            if isUserChange {
+                localModifiedAt = Date()
+            }
+        }
+
+        guard localModifiedAt != nil else { return }
         guard isCloudKitAvailable else { return }
-        guard !uploadsMuted else { return }
+        guard fingerprint != pendingFingerprint else { return }
 
         let snapshot = CloudGameStateSnapshot(
             schemaVersion: schemaVersion,
             updatedAt: Date(),
             deviceID: deviceID,
-            player: player,
-            dailyQuests: dailyQuests,
-            bossFights: bossFights,
-            recentActivity: recentActivity,
-            questHistory: QuestDataManager.shared.loadQuestHistory(),
-            trackedLocations: LocationDataManager.shared.loadLocations()
+            player: content.player,
+            dailyQuests: content.dailyQuests,
+            bossFights: content.bossFights,
+            recentActivity: content.recentActivity,
+            questHistory: content.questHistory,
+            trackedLocations: content.trackedLocations,
+            pendingLootBoxes: content.pendingLootBoxes
         )
 
         guard let payloadData = try? encoder.encode(snapshot) else {
@@ -91,22 +111,22 @@ final class CloudKitSyncManager: ObservableObject {
             return
         }
 
-        if payloadData == lastQueuedPayloadData {
-            return
-        }
-        lastQueuedPayloadData = payloadData
-
+        pendingFingerprint = fingerprint
         uploadWorkItem?.cancel()
         let uploadJob = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
-                await self?.performUpload(snapshot: snapshot, payloadData: payloadData)
+                await self?.performUpload(
+                    snapshot: snapshot,
+                    payloadData: payloadData,
+                    fingerprint: fingerprint
+                )
             }
         }
         uploadWorkItem = uploadJob
         DispatchQueue.main.asyncAfter(deadline: .now() + uploadDebounceSeconds, execute: uploadJob)
     }
 
-    func fetchLatestSnapshotIfNewer(force: Bool = false) async -> CloudGameStateSnapshot? {
+    func fetchLatestSnapshotIfNewer() async -> CloudGameStateSnapshot? {
         guard !isSimulatorRuntime else { return nil }
         if !didStart {
             start()
@@ -128,10 +148,13 @@ final class CloudKitSyncManager: ObservableObject {
 
             let snapshot = try decoder.decode(CloudGameStateSnapshot.self, from: payloadData)
 
-            if !force, let localDate = localStateUpdatedAt {
-                if snapshot.updatedAt <= localDate.addingTimeInterval(remoteClockTolerance) {
-                    return nil
-                }
+            guard CloudSyncPolicy.shouldApplyRemote(
+                remoteUpdatedAt: snapshot.updatedAt,
+                lastSyncedAt: localStateUpdatedAt,
+                localModifiedAt: localModifiedAt,
+                tolerance: remoteClockTolerance
+            ) else {
+                return nil
             }
 
             return snapshot
@@ -141,10 +164,13 @@ final class CloudKitSyncManager: ObservableObject {
         }
     }
 
-    func markLocalStateApplied(at date: Date) {
+    /// Remote state now is the local state: nothing is left to upload.
+    func markRemoteApplied(at date: Date, content: CloudSyncContent) {
+        uploadWorkItem?.cancel()
+        pendingFingerprint = nil
+        currentFingerprint = CloudSyncPolicy.fingerprint(of: content)
+        localModifiedAt = nil
         defaults.set(date, forKey: localStateUpdatedAtKey)
-        // Prevent immediate upload bounce when applying remote state.
-        defaults.set(Date().addingTimeInterval(2.0), forKey: cloudUploadMuteUntilKey)
     }
 
     var localStateUpdatedAt: Date? {
@@ -152,6 +178,12 @@ final class CloudKitSyncManager: ObservableObject {
     }
 
     // MARK: - Private
+
+    /// When this device last changed something it hasn't uploaded yet.
+    private var localModifiedAt: Date? {
+        get { defaults.object(forKey: localModifiedAtKey) as? Date }
+        set { defaults.set(newValue, forKey: localModifiedAtKey) }
+    }
 
     private var isSimulatorRuntime: Bool {
         #if targetEnvironment(simulator)
@@ -168,13 +200,6 @@ final class CloudKitSyncManager: ObservableObject {
         let generated = UUID().uuidString
         defaults.set(generated, forKey: cloudSyncDeviceIDKey)
         return generated
-    }
-
-    private var uploadsMuted: Bool {
-        guard let muteUntil = defaults.object(forKey: cloudUploadMuteUntilKey) as? Date else {
-            return false
-        }
-        return Date() < muteUntil
     }
 
     private func refreshAvailability() async {
@@ -216,9 +241,18 @@ final class CloudKitSyncManager: ObservableObject {
         }
     }
 
-    private func performUpload(snapshot: CloudGameStateSnapshot, payloadData: Data) async {
+    private func performUpload(
+        snapshot: CloudGameStateSnapshot,
+        payloadData: Data,
+        fingerprint: Data
+    ) async {
+        // Clearing this lets the next save retry if the upload didn't go through.
+        defer {
+            if pendingFingerprint == fingerprint {
+                pendingFingerprint = nil
+            }
+        }
         guard isCloudKitAvailable else { return }
-        guard !uploadsMuted else { return }
 
         let record = CKRecord(recordType: recordType)
         record[payloadField] = payloadData as CKRecordValue
@@ -228,7 +262,11 @@ final class CloudKitSyncManager: ObservableObject {
 
         do {
             try await saveRecord(record)
-            markLocalStateApplied(at: snapshot.updatedAt)
+            defaults.set(snapshot.updatedAt, forKey: localStateUpdatedAtKey)
+            // Keep the marker if something changed again while uploading.
+            if currentFingerprint == fingerprint {
+                localModifiedAt = nil
+            }
             lastSyncDate = Date()
             lastSyncEvent = "Cloud snapshot uploaded."
             Task { @MainActor [weak self] in
@@ -328,4 +366,6 @@ struct CloudGameStateSnapshot: Codable {
     let recentActivity: [ActivityLogEntry]
     let questHistory: [QuestHistoryRecord]
     let trackedLocations: [TrackedLocation]
+    /// Optional: snapshots from older app versions don't carry it.
+    let pendingLootBoxes: [LootBox]?
 }

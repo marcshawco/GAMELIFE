@@ -16,10 +16,12 @@ struct GlassworkQuestClearedModal: View {
     let xpAwarded: Int
     let goldAwarded: Int
     let statGains: [(StatType, Int)]
+    var foundLoot: Bool = false
     let onClose: () -> Void
 
-    @State private var ringScale: CGFloat = 0.2
-    @State private var ringOpacity: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var burst = false
+    @State private var rewardsShown = false
     @State private var diamondScale: CGFloat = 0.2
     @State private var diamondOpacity: Double = 0
 
@@ -49,10 +51,15 @@ struct GlassworkQuestClearedModal: View {
                                 }
                             }
                         )
+                        // Inner rings leave first, so the burst reads as a wave.
+                        .scaleEffect(burst || reduceMotion ? 1 : 0.2)
+                        .opacity(burst ? 1 : 0)
+                        .animation(
+                            .easeOut(duration: 0.6).delay(reduceMotion ? 0 : Double(3 - idx) * 0.07),
+                            value: burst
+                        )
                 }
             }
-            .scaleEffect(ringScale)
-            .opacity(ringOpacity)
             .offset(y: -160)
 
             VStack(spacing: 0) {
@@ -94,11 +101,23 @@ struct GlassworkQuestClearedModal: View {
                 Spacer(minLength: 36)
 
                 rewardsCard
+                    .offset(y: rewardsShown || reduceMotion ? 0 : 24)
+                    .opacity(rewardsShown ? 1 : 0)
                     .padding(.horizontal, 22)
                     .padding(.bottom, 16)
 
                 HStack(spacing: 10) {
-                    GWButton(label: "SHARE", variant: .ghost) { onClose() }
+                    ShareLink(item: shareText) {
+                        Text("SHARE")
+                            .font(GW.sans(14, weight: .semibold))
+                            .tracking(0.2)
+                            .foregroundStyle(GW.ink)
+                            .padding(.vertical, 12)
+                            .frame(maxWidth: .infinity)
+                            .background(Capsule().fill(GW.surface))
+                            .overlay(Capsule().stroke(GW.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(GWPressStyle())
                     GWButton(label: "CONTINUE", variant: .primary) { onClose() }
                         .layoutPriority(1.4)
                 }
@@ -109,15 +128,22 @@ struct GlassworkQuestClearedModal: View {
         .foregroundStyle(GW.ink)
         
         .onAppear {
-            withAnimation(.easeOut(duration: 0.6)) {
-                ringScale = 1
-                ringOpacity = 1
-            }
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.6).delay(0.1)) {
+            burst = true
+            if reduceMotion { diamondScale = 1 }
+            withAnimation(reduceMotion
+                          ? .easeOut(duration: 0.25)
+                          : .spring(response: 0.5, dampingFraction: 0.6).delay(0.1)) {
                 diamondScale = 1
                 diamondOpacity = 1
             }
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.85).delay(0.25)) {
+                rewardsShown = true
+            }
         }
+    }
+
+    private var shareText: String {
+        "Quest cleared: \(questTitle) (+\(xpAwarded) XP) in PRAXIS"
     }
 
     private var rewardsCard: some View {
@@ -130,6 +156,9 @@ struct GlassworkQuestClearedModal: View {
                 rewardRow("Experience", "+\(xpAwarded) XP",  GW.cyan)
                 if goldAwarded > 0 {
                     rewardRow("Gold", "+\(goldAwarded) g", GW.amber)
+                }
+                if foundLoot {
+                    rewardRow("Critical success", "Loot box", GW.gold)
                 }
                 ForEach(Array(statGains.enumerated()), id: \.offset) { _, gain in
                     rewardRow("\(gain.0.rawValue) stat", "+\(gain.1)", GW.pink)

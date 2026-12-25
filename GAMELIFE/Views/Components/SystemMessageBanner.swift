@@ -187,6 +187,7 @@ struct SystemMessageBanner: View {
         .onDisappear {
             dismissTask?.cancel()
         }
+        .accessibilityElement(children: .combine)
         .gesture(
             DragGesture()
                 .onEnded { value in

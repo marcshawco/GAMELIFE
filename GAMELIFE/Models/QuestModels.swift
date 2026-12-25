@@ -754,6 +754,11 @@ struct MicroTask: Codable, Identifiable {
         GameFormulas.questXP(difficulty: difficulty)
     }
 
+    /// Non-critical damage this strike deals at the given level.
+    func damage(playerLevel: Int) -> Int {
+        GameFormulas.bossDamage(taskDifficulty: difficulty, playerLevel: playerLevel)
+    }
+
     init(title: String, difficulty: QuestDifficulty = .normal) {
         self.id = UUID()
         self.title = title
@@ -853,6 +858,17 @@ struct Dungeon: QuestProtocol {
             if isComplete {
                 complete()
             }
+        }
+    }
+
+    /// Set elapsed time from the wall clock, so time spent locked or in the
+    /// background counts. Never moves backwards if the clock is adjusted.
+    mutating func sync(to now: Date) {
+        guard isActive, let startedAt else { return }
+        let elapsed = Int(min(Double(totalSeconds), max(0, now.timeIntervalSince(startedAt))))
+        elapsedSeconds = max(elapsedSeconds, elapsed)
+        if isComplete {
+            complete()
         }
     }
 

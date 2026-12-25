@@ -14,16 +14,32 @@ struct GWRadar: View {
     var size: CGFloat = 200
     var dim: Bool = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var grown = false
+
     var body: some View {
         ZStack {
             RingsLayer(stats: stats, size: size)
             SpokesLayer(stats: stats, size: size)
-            FillLayer(stats: stats, size: size, dim: dim)
-            StrokeLayer(stats: stats, size: size)
-            VertexLayer(stats: stats, size: size)
+            // The stat shape opens out from the centre on first appearance.
+            Group {
+                FillLayer(stats: stats, size: size, dim: dim)
+                StrokeLayer(stats: stats, size: size)
+                VertexLayer(stats: stats, size: size)
+            }
+            .scaleEffect(grown ? 1 : 0.01)
             LabelsLayer(stats: stats, size: size)
         }
         .frame(width: size, height: size)
+        .onAppear {
+            guard !grown else { return }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.7, dampingFraction: 0.72).delay(0.1)) {
+                grown = true
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Attributes")
+        .accessibilityValue(stats.map { "\($0.name) \($0.value)" }.joined(separator: ", "))
     }
 
     fileprivate static func angle(_ i: Int, count: Int) -> CGFloat {
@@ -56,7 +72,7 @@ private struct RingsLayer: View {
                 }
                 p.closeSubpath()
             }
-            .stroke(Color.white.opacity(0.07), lineWidth: 1)
+            .stroke(GW.hairline, lineWidth: 1)
         }
     }
 }
@@ -72,7 +88,7 @@ private struct SpokesLayer: View {
                                             count: stats.count,
                                             size: size))
             }
-            .stroke(Color.white.opacity(0.05), lineWidth: 1)
+            .stroke(GW.hairline, lineWidth: 1)
         }
     }
 }
@@ -83,7 +99,7 @@ private struct StatPolygon: Shape {
         var path = Path()
         let size = min(rect.width, rect.height)
         for i in 0..<stats.count {
-            let t = CGFloat(stats[i].value) / CGFloat(stats[i].max)
+            let t = min(1, CGFloat(stats[i].value) / CGFloat(max(1, stats[i].max)))
             let pt = GWRadar.point(i, t, count: stats.count, size: size)
             if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
         }
@@ -129,7 +145,7 @@ private struct VertexLayer: View {
     let size: CGFloat
     var body: some View {
         ForEach(0..<stats.count, id: \.self) { i in
-            let t = CGFloat(stats[i].value) / CGFloat(stats[i].max)
+            let t = min(1, CGFloat(stats[i].value) / CGFloat(max(1, stats[i].max)))
             let p = GWRadar.point(i, t, count: stats.count, size: size)
             ZStack {
                 Circle().fill(GW.ink)

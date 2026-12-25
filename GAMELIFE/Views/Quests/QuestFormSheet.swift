@@ -319,6 +319,14 @@ struct QuestFormSheet: View {
                 }
                 .onChange(of: locationAddress) { _, _ in
                     guard trackingType == .location else { return }
+                    // Fires once when an existing quest loads. Keep its validated
+                    // coordinate, or editing would demand re-validation.
+                    if let existing = mode.existingQuest,
+                       existing.locationAddress == locationAddress,
+                       let savedCoordinate = existing.locationCoordinate {
+                        locationCoordinate = savedCoordinate
+                        return
+                    }
                     locationCoordinate = nil
                     locationValidationMessage = nil
                     locationValidationIsError = false

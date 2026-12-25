@@ -10,7 +10,6 @@
 //
 
 import SwiftUI
-import Combine
 
 struct GlassworkTrainingView: View {
     @EnvironmentObject var gameEngine: GameEngine
@@ -23,7 +22,6 @@ struct GlassworkTrainingView: View {
     @FocusState private var customDurationFocused: Bool
 
     // Active-dungeon state
-    @State private var nowTick: Date = Date()
     @State private var showEndConfirmation: Bool = false
 
     private let durationOptions: [Int] = [15, 25, 45, 60, 90]
@@ -34,30 +32,78 @@ struct GlassworkTrainingView: View {
         ZStack {
             GW.bg.ignoresSafeArea()
             auroraBg.ignoresSafeArea()
-            dotGrid.ignoresSafeArea()
+            GWDotGrid().opacity(0.55).ignoresSafeArea()
 
+            // The engine publishes `activeDungeon` every second, which drives
+            // the countdown. `isInDungeon` turns false once rewards are paid.
             if let dungeon = gameEngine.activeDungeon {
-                activeDungeon(dungeon)
+                if gameEngine.isInDungeon {
+                    activeDungeon(dungeon)
+                        .transition(.opacity)
+                } else {
+                    clearedScreen(dungeon)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
             } else {
                 startScreen
+                    .transition(.opacity)
             }
         }
         .foregroundStyle(GW.ink)
-        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-            // Drives recomputation of activeDungeon's countdown UI.
-            nowTick = Date()
+        .animation(.easeInOut(duration: 0.35), value: gameEngine.isInDungeon)
+        .animation(.easeInOut(duration: 0.35), value: gameEngine.activeDungeon == nil)
+        .onChange(of: pickedDuration) { _, _ in
+            HapticManager.shared.selection()
         }
+        .onChange(of: gameEngine.isInDungeon) { _, isRunning in
+            // Finishing while the prompt is open leaves nothing to end early.
+            if !isRunning { showEndConfirmation = false }
+        }
+    }
+
+    // MARK: - Cleared session
+
+    private func clearedScreen(_ d: Dungeon) -> some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 64, weight: .semibold))
+                .foregroundStyle(GW.grad)
+                .shadow(color: GW.pink.opacity(0.35), radius: 18)
+            VStack(spacing: 6) {
+                Text("[ DUNGEON CLEARED ]")
+                    .font(GW.mono(10, weight: .medium))
+                    .tracking(3)
+                    .foregroundStyle(GW.cyan)
+                Text(d.title)
+                    .font(GW.display(26, weight: .semibold))
+                    .tracking(-0.5)
+                    .multilineTextAlignment(.center)
+                Text("\(d.durationMinutes) minutes of focus")
+                    .font(GW.sans(13))
+                    .foregroundStyle(GW.mute)
+            }
+            HStack(spacing: 18) {
+                rewardChip("+\(d.xpReward) XP", GW.cyan)
+                rewardChip("+\(d.goldReward) g", GW.amber)
+            }
+            Spacer()
+            GWButton(label: "CONTINUE", variant: .primary) {
+                gameEngine.dismissCompletedDungeon()
+            }
+            .padding(.bottom, 120)
+        }
+        .padding(.horizontal, 22)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Reward preview (scales with selected duration)
 
-    /// Reward formula matches the engine's Dungeon init:
-    /// xp = (minutes / 5) * questXP(difficulty: .normal)
-    /// gold = (minutes / 5) * questGold(difficulty: .normal)
-    /// difficulty .normal → questXP = 30, questGold = ~25 (see GameFormulas).
+    /// Reads the payout off the same model the engine runs, so the preview
+    /// always matches what gets paid.
     private func rewardPreview(for minutes: Int) -> (xp: Int, gold: Int) {
-        let blocks = max(1, minutes / 5)
-        return (xp: blocks * 30, gold: blocks * 25)
+        let session = Dungeon(title: "", durationMinutes: minutes)
+        return (xp: session.xpReward, gold: session.goldReward)
     }
 
     // MARK: - Idle / start screen
@@ -218,7 +264,7 @@ struct GlassworkTrainingView: View {
                         LinearGradient(
                             colors: isSelected
                                 ? [GW.cyan.opacity(0.10), GW.pink.opacity(0.05)]
-                                : [Color.white.opacity(0.04), Color.clear],
+                                : [GW.surface, Color.clear],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         )
                     )
@@ -232,7 +278,7 @@ struct GlassworkTrainingView: View {
             )
             .shadow(color: isSelected ? GW.cyan.opacity(0.18) : .clear, radius: 12)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GWPressStyle())
     }
 
     private var sessionCard: some View {
@@ -334,7 +380,7 @@ struct GlassworkTrainingView: View {
                         )
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GWPressStyle())
     }
 
     private var customDurationCard: some View {
@@ -424,7 +470,7 @@ struct GlassworkTrainingView: View {
         let pct = d.progress
         let remainingMin = d.remainingSeconds / 60
         let remainingSec = d.remainingSeconds % 60
-        let earned = rewardPreview(for: d.durationMinutes)
+        let earned = (xp: d.xpReward, gold: d.goldReward)
         let earnedSoFarXP = Int((Double(earned.xp) * pct).rounded())
         let earnedSoFarGold = Int((Double(earned.gold) * pct).rounded())
         let elapsedMin = d.elapsedSeconds / 60
@@ -484,7 +530,7 @@ struct GlassworkTrainingView: View {
                 gameEngine.endDungeonEarly()
             }
         } message: {
-            Text("You'll earn \(Int((gameEngine.activeDungeon?.progress ?? 0) * 100))% of the rewards — about +\(Int((Double(rewardPreview(for: d.durationMinutes).xp) * (gameEngine.activeDungeon?.progress ?? 0)).rounded())) XP and +\(Int((Double(rewardPreview(for: d.durationMinutes).gold) * (gameEngine.activeDungeon?.progress ?? 0)).rounded())) g. No penalty.")
+            Text("You'll earn \(Int(pct * 100))% of the rewards: about +\(earnedSoFarXP) XP and +\(earnedSoFarGold) g. No penalty.")
         }
     }
 
@@ -591,8 +637,8 @@ struct GlassworkTrainingView: View {
                     var p = Path(); p.move(to: s); p.addLine(to: e)
                     ctx.stroke(p,
                                with: .color(i % 5 == 0
-                                            ? Color.white.opacity(0.3)
-                                            : Color.white.opacity(0.1)),
+                                            ? GW.mute
+                                            : GW.hairlineHi),
                                lineWidth: 1)
                 }
             }
@@ -604,6 +650,7 @@ struct GlassworkTrainingView: View {
                     .tracking(2)
                     .foregroundStyle(GW.mute)
                 HStack(spacing: 0) {
+                    // Equal-width digits, so the clock doesn't jitter each second.
                     Text(String(format: "%02d", min))
                         .font(GW.display(56, weight: .semibold))
                         .tracking(-2)
@@ -616,6 +663,9 @@ struct GlassworkTrainingView: View {
                         .tracking(-2)
                         .foregroundStyle(GW.ink)
                 }
+                .monospacedDigit()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(min) minutes \(sec) seconds remaining")
                 Text("\(Int(pct * 100))% complete")
                     .font(GW.mono(9, weight: .medium))
                     .tracking(1.5)
@@ -643,28 +693,12 @@ struct GlassworkTrainingView: View {
             ellipse(CGPoint(x: w * 0.5, y: h * 1.0), w * 0.5, h * 0.4, GW.pink.opacity(0.13))
         }
     }
-
-    private var dotGrid: some View {
-        Canvas { ctx, size in
-            let step: CGFloat = 14
-            let rows = Int(size.height / step) + 1
-            let cols = Int(size.width / step) + 1
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let p = CGPoint(x: CGFloat(c) * step, y: CGFloat(r) * step)
-                    ctx.fill(Path(ellipseIn: CGRect(x: p.x - 0.5, y: p.y - 0.5,
-                                                    width: 1, height: 1)),
-                             with: .color(Color.white.opacity(0.05)))
-                }
-            }
-        }
-        .opacity(0.55)
-    }
 }
 
 // MARK: - PulsingRune — a Prism-style rotating-square glyph that pulses
 
 private struct PulsingRune: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var rotation: Double = 0
     @State private var pulse: CGFloat = 0.85
 
@@ -700,7 +734,9 @@ private struct PulsingRune: View {
                 .offset(x: -10, y: -10)
                 .rotationEffect(.degrees(rotation))
         }
+        .accessibilityHidden(true)
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.linear(duration: 24).repeatForever(autoreverses: false)) {
                 rotation = 360
             }
@@ -714,6 +750,7 @@ private struct PulsingRune: View {
 // MARK: - BreathingDot — pulses cyan/good to signal a live state
 
 private struct BreathingDot: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let color: Color
     let size: CGFloat
     @State private var scale: CGFloat = 1
@@ -726,6 +763,7 @@ private struct BreathingDot: View {
             .scaleEffect(scale)
             .shadow(color: color.opacity(glow), radius: size * 1.2)
             .onAppear {
+                guard !reduceMotion else { return }
                 withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
                     scale = 1.3
                     glow = 0.9
