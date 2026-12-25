@@ -3,8 +3,7 @@
 //  GAMELIFE
 //
 //  Live Glasswork Status tab — wired to GameEngine instead of mock data.
-//  Replaces the SystemTheme-based StatusView when Glasswork is the active
-//  visual direction. Keeps the design's structure (radar + level card,
+//  Keeps the design's structure (radar + level card,
 //  HP+streak strip, next-up quests, top chip) but pulls from gameEngine.
 //
 

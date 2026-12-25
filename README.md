@@ -256,7 +256,6 @@ flowchart LR
             NotifySvc["NotificationManager\nQuest reminders + engagement alerts"]
             CloudSvc["CloudKitSyncManager\nPrivate DB snapshot sync"]
             WatchSvc["WatchConnectivityManager\niPhone to Watch snapshots + commands"]
-            TrainingSvc["TrainingManager\nFocus sessions + fail/complete outcomes"]
             MarketSvc["MarketplaceManager\nRewards + consumables"]
             AnalyticsSvc["AnalyticsManager\nLocal usage analytics"]
             PermissionSvc["PermissionManager\nNeural Link setup state"]
@@ -301,7 +300,6 @@ flowchart LR
     LocationSvc -->|"locationVisitCompleted"| Engine
 
     Engine -->|"schedule / refresh reminders"| NotifySvc --> UserNotifications
-    Engine -->|"training rewards / failures"| TrainingSvc
     Engine -->|"shop purchases / recovery items"| MarketSvc
     Engine -->|"feature + screen events"| AnalyticsSvc
     PermissionSvc --> HealthSvc
@@ -356,7 +354,6 @@ It also executes:
 - `NotificationManager`
 - `CloudKitSyncManager`
 - `WatchConnectivityManager`
-- `TrainingManager`
 - `PenaltyManager`
 - `MarketplaceManager`
 - `HapticManager`

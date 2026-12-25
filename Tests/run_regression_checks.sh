@@ -69,11 +69,6 @@ grep -q 'hasLocationBackgroundMode' "$ROOT/GAMELIFE/Services/LocationManager.swi
 grep -q 'requestWhenInUseAuthorization()' "$ROOT/GAMELIFE/Services/LocationManager.swift" || fail "Location manager not using requestWhenInUseAuthorization"
 grep -q 'requestAlwaysAuthorization()' "$ROOT/GAMELIFE/Services/LocationManager.swift" || fail "Location manager not escalating to Always authorization"
 
-if awk '/struct StatusView: View/{flag=1} /\/\/ MARK: - Compact Header View/{flag=0} flag' \
-  "$ROOT/GAMELIFE/Views/Status/StatusView.swift" | grep -n 'ScrollView' >/dev/null; then
-  fail "Top-level StatusView should remain non-scrollable"
-fi
-
 grep -q 'FirstLaunchSetupView' "$ROOT/GAMELIFE/GAMELIFEApp.swift" || fail "First launch setup view missing"
 grep -Fq 'loadDailyQuests() ?? []' "$ROOT/GAMELIFE/Services/GameEngine.swift" || fail "GameEngine should not seed default quests"
 grep -q 'case \.location: return "Location"' "$ROOT/GAMELIFE/Views/Quests/QuestFormSheet.swift" || fail "Quest form missing Address tracking segment"
@@ -83,10 +78,8 @@ grep -q 'case workoutCount = \"workoutCount\"' "$ROOT/GAMELIFE/Views/Quests/Ques
 grep -q 'healthKitDataDidUpdate' "$ROOT/GAMELIFE/Services/HealthKitManager.swift" || fail "HealthKit update notification missing"
 grep -q 'healthKitDataDidUpdate' "$ROOT/GAMELIFE/Services/GameEngine.swift" || fail "GameEngine should react to HealthKit updates"
 grep -q 'minimumVisitMinutes: configuredMinimumStay' "$ROOT/GAMELIFE/Services/LocationManager.swift" || fail "Location quest dwell-time configuration missing"
-grep -q 'failForAppExit' "$ROOT/GAMELIFE/Services/TrainingManager.swift" || fail "Training manager missing app-exit fail handler"
-grep -q 'phase == .background && trainingManager.isActive' "$ROOT/GAMELIFE/Views/Training/TrainingView.swift" || fail "Training view missing background fail trigger"
 grep -q 'maxHP' "$ROOT/GAMELIFE/Models/PlayerModels.swift" || fail "Player HP model missing"
-grep -q 'awardXP(xp)' "$ROOT/GAMELIFE/Services/TrainingManager.swift" || fail "Training rewards should route through GameEngine.awardXP"
+grep -q 'awardXP(xp)' "$ROOT/GAMELIFE/Services/GameEngine.swift" || fail "Training rewards should route through GameEngine.awardXP"
 
 if grep -RInF 'Text("[QUESTS]")' "$ROOT/GAMELIFE/Views" >/dev/null; then
   fail "Found old [QUESTS] badge"

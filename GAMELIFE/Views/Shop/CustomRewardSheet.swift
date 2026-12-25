@@ -1,48 +1,11 @@
 //
-//  ShopView.swift
+//  CustomRewardSheet.swift
 //  GAMELIFE
 //
-//  [SYSTEM]: Marketplace terminal accessed.
-//  Your hard-earned gold awaits conversion.
+//  Form for adding a custom shop reward.
 //
 
 import SwiftUI
-
-// MARK: - Shop View
-
-/// Tab 5: Wrapper for the Marketplace reward system
-struct ShopView: View {
-
-    // MARK: - Properties
-
-    @EnvironmentObject var gameEngine: GameEngine
-    @State private var showAddReward = false
-
-    // MARK: - Body
-
-    var body: some View {
-        NavigationStack {
-            MarketplaceView(gameEngine: gameEngine)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            HapticManager.shared.selection()
-                            showAddReward = true
-                        } label: {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.system(size: 24))
-                                .foregroundStyle(SystemTheme.goldColor)
-                        }
-                    }
-                }
-                .toolbarBackground(SystemTheme.backgroundSecondary, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
-                .sheet(isPresented: $showAddReward) {
-                    CustomRewardSheet()
-                }
-        }
-    }
-}
 
 // MARK: - Custom Reward Sheet
 
@@ -182,6 +145,5 @@ struct CustomRewardSheet: View {
 // MARK: - Preview
 
 #Preview {
-    ShopView()
-        .environmentObject(GameEngine.shared)
+    CustomRewardSheet()
 }
